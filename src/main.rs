@@ -126,6 +126,9 @@ enum Cmd {
         /// Skip the language formatter.
         #[arg(long)]
         no_fmt: bool,
+        /// Run the configured check after writing and roll back on errors.
+        #[arg(long)]
+        verify: bool,
     },
 }
 
@@ -167,13 +170,18 @@ fn main() -> ExitCode {
             path,
             dry_run,
             no_fmt,
-        } => apply::run(&path, dry_run, no_fmt),
+            verify,
+        } => apply::run(&path, dry_run, no_fmt, verify),
     };
 
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("{err}");
+            // `apply --verify` reports on stdout; an empty message would print
+            // a stray blank line on stderr.
+            if !err.msg.is_empty() {
+                eprintln!("{err}");
+            }
             ExitCode::from(err.code as u8)
         }
     }

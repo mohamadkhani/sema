@@ -10,6 +10,8 @@ pub const INVALID: i32 = 4;
 pub const CONFLICT: i32 = 5;
 /// Cannot write the result.
 pub const IO: i32 = 6;
+/// Verification found errors; the transaction was rolled back.
+pub const VERIFY: i32 = 7;
 
 #[derive(Debug)]
 pub struct Failure {

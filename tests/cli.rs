@@ -2233,3 +2233,264 @@ fn check_unknown_config_key_exits_two() {
     assert!(run.stderr.contains(".codec.toml"), "{}", run.stderr);
     assert!(run.stderr.contains("unknown field"), "{}", run.stderr);
 }
+
+/// A `.codec.toml` whose Rust check reports one error when the target contains
+/// `BAD`, and no diagnostics otherwise. The `\n` is a TOML escape, so the
+/// command handed to `sh -c` contains the newline that `printf` prints.
+const BAD_CHECK: &str = "[rust]\ncheck = \"grep -q BAD {file} && printf '%s:1:1: error: bad code\\n' {file} || true\"\n";
+
+/// A small Rust file whose `target` function is easy to replace.
+fn verify_target(dir: &TempDir) -> PathBuf {
+    dir.write("lib.rs", "fn target() -> i32 {\n    1\n}\n")
+}
+
+#[test]
+fn apply_uses_the_configured_formatter() {
+    let dir = TempDir::new("configured-formatter");
+    dir.write(
+        ".codec.toml",
+        "[rust]\nformat = \"sed 's/PLACEHOLDER/REPLACED/'\"\n",
+    );
+    let file = verify_target(&dir);
+    let hash = symbol_hash(&file, "target");
+    let body = "fn target() -> i32 {\n    let PLACEHOLDER = 1;\n    PLACEHOLDER\n}\n";
+    let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
+
+    let run = codec_stdin(&["apply", "-"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let written = read(&file);
+    assert!(!written.contains("PLACEHOLDER"), "{written}");
+    assert!(written.contains("let REPLACED = 1;"), "{written}");
+    assert!(written.contains("    REPLACED\n"), "{written}");
+}
+
+#[test]
+fn apply_missing_configured_formatter_exits_two() {
+    let dir = TempDir::new("configured-formatter-missing");
+    dir.write(
+        ".codec.toml",
+        "[rust]\nformat = \"codec-no-such-formatter-xyz\"\n",
+    );
+    let file = verify_target(&dir);
+    let original = read(&file);
+    let hash = symbol_hash(&file, "target");
+    let body = "fn target() -> i32 {\n    2\n}\n";
+    let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
+
+    let run = codec_stdin(&["apply", "-"], &yaml);
+
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(
+        run.stderr.contains("codec-no-such-formatter-xyz"),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains(".codec.toml"), "{}", run.stderr);
+    assert!(run.stderr.contains("was not found"), "{}", run.stderr);
+    assert_eq!(read(&file), original);
+}
+
+#[test]
+fn apply_verify_rolls_back_on_check_error() {
+    let dir = TempDir::new("verify-error");
+    dir.write(".codec.toml", BAD_CHECK);
+    let file = verify_target(&dir);
+    let original = read(&file);
+    let hash = symbol_hash(&file, "target");
+    let body = "fn target() -> i32 {\n    let BAD = 1;\n    BAD\n}\n";
+    let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
+
+    let run = codec_stdin(&["apply", "-", "--verify"], &yaml);
+
+    assert_eq!(
+        run.code, 7,
+        "stdout: {}\nstderr: {}",
+        run.stdout, run.stderr
+    );
+    assert_eq!(read(&file), original, "the file was not restored");
+    assert!(run.stdout.contains("--- "), "{}", run.stdout);
+    assert!(run.stdout.contains("+++ "), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("lib.rs:1-1 error - bad code"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout
+            .contains("!verify-failed: 1 error(s); rolled back 1 file(s)"),
+        "{}",
+        run.stdout
+    );
+    assert!(!run.stdout.contains("applied "), "{}", run.stdout);
+    assert!(run.stderr.is_empty(), "{}", run.stderr);
+}
+
+#[test]
+fn apply_verify_accepts_a_clean_edit() {
+    let dir = TempDir::new("verify-clean");
+    dir.write(".codec.toml", BAD_CHECK);
+    let file = verify_target(&dir);
+    let original = read(&file);
+    let hash = symbol_hash(&file, "target");
+    let body = "fn target() -> i32 {\n    let GOOD = 1;\n    GOOD\n}\n";
+    let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
+
+    let run = codec_stdin(&["apply", "-", "--verify"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_ne!(read(&file), original);
+    assert!(run.stdout.contains("--- "), "{}", run.stdout);
+    assert!(run.stdout.contains("+++ "), "{}", run.stdout);
+    assert!(run.stdout.contains("applied "), "{}", run.stdout);
+    assert!(
+        run.stdout
+            .contains("!verified: 0 diagnostic(s), 0 error(s)"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn apply_verify_reports_warnings_without_rollback() {
+    let dir = TempDir::new("verify-warning");
+    dir.write(
+        ".codec.toml",
+        "[rust]\ncheck = \"printf '%s:1:1: warning: beware\\n' {file}\"\n",
+    );
+    let file = verify_target(&dir);
+    let original = read(&file);
+    let hash = symbol_hash(&file, "target");
+    let body = "fn target() -> i32 {\n    2\n}\n";
+    let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
+
+    let run = codec_stdin(&["apply", "-", "--verify"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_ne!(read(&file), original);
+    assert!(
+        run.stdout.contains("lib.rs:1-1 warning - beware"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout
+            .contains("!verified: 1 diagnostic(s), 0 error(s)"),
+        "{}",
+        run.stdout
+    );
+    assert!(!run.stdout.contains("!verify-failed"), "{}", run.stdout);
+}
+
+#[test]
+fn apply_verify_requires_a_check_command() {
+    let dir = TempDir::new("verify-no-check");
+    dir.write(
+        ".codec.toml",
+        "[rust]\nformat = \"rustfmt --edition 2024 --emit stdout\"\n",
+    );
+    let file = verify_target(&dir);
+    let original = read(&file);
+    let hash = symbol_hash(&file, "target");
+    let body = "fn target() -> i32 {\n    2\n}\n";
+    let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
+
+    let run = codec_stdin(&["apply", "-", "--verify"], &yaml);
+
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(run.stderr.contains("no check command"), "{}", run.stderr);
+    assert!(run.stderr.contains(".codec.toml"), "{}", run.stderr);
+    assert_eq!(read(&file), original);
+}
+
+#[test]
+fn apply_verify_rejects_dry_run() {
+    let dir = TempDir::new("verify-dry-run");
+    let file = verify_target(&dir);
+    let original = read(&file);
+    let hash = symbol_hash(&file, "target");
+    let body = "fn target() -> i32 {\n    2\n}\n";
+    let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
+
+    let run = codec_stdin(&["apply", "-", "--dry-run", "--verify"], &yaml);
+
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(run.stderr.contains("--dry-run"), "{}", run.stderr);
+    assert!(run.stderr.contains("--verify"), "{}", run.stderr);
+    assert_eq!(read(&file), original);
+}
+
+#[test]
+fn apply_verify_missing_tool_rolls_back() {
+    let dir = TempDir::new("verify-missing-tool");
+    dir.write(
+        ".codec.toml",
+        "[rust]\ncheck = \"codec-no-such-checker-xyz\"\n",
+    );
+    let file = verify_target(&dir);
+    let original = read(&file);
+    let hash = symbol_hash(&file, "target");
+    let body = "fn target() -> i32 {\n    2\n}\n";
+    let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
+
+    let run = codec_stdin(&["apply", "-", "--verify"], &yaml);
+
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(
+        run.stderr.contains("codec-no-such-checker-xyz"),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains(".codec.toml"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("rolled back 1 file(s)"),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(read(&file), original);
+}
+
+#[test]
+fn apply_verify_rolls_back_all_files() {
+    let dir = TempDir::new("verify-all-files");
+    dir.write(".codec.toml", BAD_CHECK);
+    let bad = verify_target(&dir);
+    let good = dir.write("other.rs", "fn other() -> i32 {\n    1\n}\n");
+    let bad_original = read(&bad);
+    let good_original = read(&good);
+    let yaml = transaction(&[
+        op_yaml(
+            "replace",
+            &bad,
+            "target",
+            &symbol_hash(&bad, "target"),
+            Some("fn target() -> i32 {\n    let BAD = 1;\n    BAD\n}\n"),
+            None,
+        ),
+        op_yaml(
+            "replace",
+            &good,
+            "other",
+            &symbol_hash(&good, "other"),
+            Some("fn other() -> i32 {\n    2\n}\n"),
+            None,
+        ),
+    ]);
+
+    let run = codec_stdin(&["apply", "-", "--verify"], &yaml);
+
+    assert_eq!(
+        run.code, 7,
+        "stdout: {}\nstderr: {}",
+        run.stdout, run.stderr
+    );
+    assert_eq!(read(&bad), bad_original, "bad.rs was not restored");
+    assert_eq!(read(&good), good_original, "other.rs was not restored");
+    assert_eq!(run.stdout.matches("--- ").count(), 2, "{}", run.stdout);
+    assert!(
+        run.stdout
+            .contains("!verify-failed: 1 error(s); rolled back 2 file(s)"),
+        "{}",
+        run.stdout
+    );
+}

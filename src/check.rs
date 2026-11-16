@@ -23,17 +23,32 @@ use crate::tree;
 
 /// One diagnostic, ready to print as a stable row.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct Diagnostic {
-    path: String,
-    start: usize,
-    end: usize,
-    severity: Severity,
-    message: String,
-    code: Option<String>,
+pub struct Diagnostic {
+    pub path: String,
+    pub start: usize,
+    pub end: usize,
+    pub severity: Severity,
+    pub message: String,
+    pub code: Option<String>,
+}
+
+impl Diagnostic {
+    /// The stable row format: `path:start-end severity code message`.
+    pub fn render(&self) -> String {
+        format!(
+            "{}:{}-{} {} {} {}",
+            self.path,
+            self.start,
+            self.end,
+            self.severity.label(),
+            self.code.as_deref().unwrap_or("-"),
+            self.message
+        )
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Severity {
+pub enum Severity {
     Error,
     Warning,
     Note,
@@ -51,12 +66,42 @@ impl Severity {
         }
     }
 
+    /// Whether this row means the check failed.
+    pub fn is_error(&self) -> bool {
+        *self == Self::Error
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Error => "error",
             Self::Warning => "warning",
             Self::Note => "note",
         }
+    }
+}
+
+/// Diagnostics from one check, plus how many rows fell outside the requested
+/// paths. Rendering is shared so `check` and `apply --verify` cannot drift.
+pub struct Report {
+    pub rows: Vec<Diagnostic>,
+    pub filtered: usize,
+}
+
+impl Report {
+    /// The rows followed by the `!filtered` marker when there is one.
+    pub fn render(&self) -> String {
+        let mut out = String::new();
+        for row in &self.rows {
+            out.push_str(&row.render());
+            out.push('\n');
+        }
+        if self.filtered > 0 {
+            out.push_str(&format!(
+                "!filtered: {} diagnostic(s) outside the requested paths\n",
+                self.filtered
+            ));
+        }
+        out
     }
 }
 
@@ -71,11 +116,52 @@ struct Parsed {
 }
 
 pub fn run(paths: &[PathBuf], parse_only: bool) -> Result<()> {
+    let report = collect(paths, parse_only)?;
+    print!("{}", report.render());
+    Ok(())
+}
+
+/// Gather diagnostics for `paths` without printing them.
+///
+/// This is everything after argument parsing: expand paths, find the config,
+/// require commands, run them, parse, filter, sort, and dedup.
+pub fn collect(paths: &[PathBuf], parse_only: bool) -> Result<Report> {
     let files = expand(paths)?;
     if parse_only {
-        return run_parse_only(&files);
+        return collect_parse_only(&files);
     }
-    run_configured(&files, paths)
+    collect_configured(&files, paths)
+}
+
+/// Require a check command for every language among `paths` without running
+/// anything. `apply --verify` calls this before writing.
+pub fn require_configured(paths: &[PathBuf]) -> Result<()> {
+    if paths.is_empty() {
+        return Err(Failure::not_found(
+            "no paths given; pass at least one file or directory",
+        ));
+    }
+    let located = locate(paths)?;
+    require_commands(&groups_by_language(paths), &located)
+}
+
+/// The nearest `.codec.toml` for the requested paths, falling back to the
+/// current directory when the first path names a file outside any project.
+fn locate(requested: &[PathBuf]) -> Result<Located> {
+    let cwd = env::current_dir()
+        .map_err(|err| Failure::usage(format!("cannot determine current directory: {err}")))?;
+    let located = match config::Config::find(&requested[0])? {
+        Some(located) => Some(located),
+        None => config::Config::find(&cwd)?,
+    };
+    let Some(located) = located else {
+        return Err(Failure::usage(format!(
+            "no {} found from {}; pass --parse-only for a syntax check",
+            config::FILE_NAME,
+            cwd.display()
+        )));
+    };
+    Ok(located)
 }
 
 /// Expand directories with the same walked, gitignore-aware rules as `tree`,
@@ -118,7 +204,7 @@ fn unsupported(path: &Path) -> Failure {
     )
 }
 
-fn run_parse_only(files: &[PathBuf]) -> Result<()> {
+fn collect_parse_only(files: &[PathBuf]) -> Result<Report> {
     let mut diagnostics = Vec::new();
     for path in files {
         let source = Source::load(path)?;
@@ -130,8 +216,10 @@ fn run_parse_only(files: &[PathBuf]) -> Result<()> {
             .then_with(|| a.start.cmp(&b.start))
             .then_with(|| a.message.cmp(&b.message))
     });
-    emit(diagnostics, 0);
-    Ok(())
+    Ok(Report {
+        rows: diagnostics,
+        filtered: 0,
+    })
 }
 
 fn collect_parse_problems(node: Node, path: &Path, out: &mut Vec<Diagnostic>) {
@@ -163,20 +251,8 @@ fn collect_parse_problems(node: Node, path: &Path, out: &mut Vec<Diagnostic>) {
     }
 }
 
-fn run_configured(files: &[PathBuf], requested: &[PathBuf]) -> Result<()> {
-    let cwd = env::current_dir()
-        .map_err(|err| Failure::usage(format!("cannot determine current directory: {err}")))?;
-    let located = match config::Config::find(&requested[0])? {
-        Some(located) => Some(located),
-        None => config::Config::find(&cwd)?,
-    };
-    let Some(located) = located else {
-        return Err(Failure::usage(format!(
-            "no {} found from {}; pass --parse-only for a syntax check",
-            config::FILE_NAME,
-            cwd.display()
-        )));
-    };
+fn collect_configured(files: &[PathBuf], requested: &[PathBuf]) -> Result<Report> {
+    let located = locate(requested)?;
 
     let groups = groups_by_language(files);
     require_commands(&groups, &located)?;
@@ -215,8 +291,10 @@ fn run_configured(files: &[PathBuf], requested: &[PathBuf]) -> Result<()> {
     }
 
     let diagnostics: BTreeSet<Diagnostic> = diagnostics.into_iter().collect();
-    emit(diagnostics, filtered);
-    Ok(())
+    Ok(Report {
+        rows: diagnostics.into_iter().collect(),
+        filtered,
+    })
 }
 
 fn groups_by_language(files: &[PathBuf]) -> Vec<(Lang, Vec<PathBuf>)> {
@@ -331,7 +409,7 @@ fn command_failed(
 }
 
 /// The last few non-empty lines, for a failure message that stays readable.
-fn tail(text: &str) -> Option<String> {
+pub(crate) fn tail(text: &str) -> Option<String> {
     let lines: Vec<&str> = text
         .lines()
         .map(str::trim)
@@ -385,7 +463,7 @@ fn absolute(path: &Path) -> PathBuf {
 
 /// Quote a path for `sh` only when it contains characters the shell would
 /// split or expand. Ordinary project paths pass through unchanged.
-fn shell_word(path: &Path) -> String {
+pub(crate) fn shell_word(path: &Path) -> String {
     let text = path.display().to_string();
     let safe = text
         .chars()
@@ -600,25 +678,4 @@ fn squash(text: &str) -> String {
         out.push(ch);
     }
     out
-}
-
-fn emit(diagnostics: impl IntoIterator<Item = Diagnostic>, filtered: usize) {
-    let mut out = String::new();
-    for diagnostic in diagnostics {
-        out.push_str(&format!(
-            "{}:{}-{} {} {} {}\n",
-            diagnostic.path,
-            diagnostic.start,
-            diagnostic.end,
-            diagnostic.severity.label(),
-            diagnostic.code.as_deref().unwrap_or("-"),
-            diagnostic.message
-        ));
-    }
-    if filtered > 0 {
-        out.push_str(&format!(
-            "!filtered: {filtered} diagnostic(s) outside the requested paths\n"
-        ));
-    }
-    print!("{out}");
 }
