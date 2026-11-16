@@ -22,6 +22,9 @@ cargo build --release
 The repo ships a `justfile`. `just dev-install` compiles the working tree and
 puts it on `PATH` as `codec`, replacing any previous install.
 
+The roadmap, invariants, and interface contract live in
+[docs/PLAN.md](docs/PLAN.md). Read that before changing behavior.
+
 ```sh
 just dev-install   # install to ~/.cargo/bin/codec
 just               # list recipes
