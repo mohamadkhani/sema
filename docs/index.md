@@ -31,6 +31,12 @@ claim goes stale silently and misleads the next session.
 |---|---|
 | [0001 — pattern engine and the `find` contract](decisions/0001-pattern-engine-and-find-contract.md) | `ast-grep-core` is the engine; `find` matches shapes, never resolves names |
 
+### Operations
+
+| Page | Summary |
+|---|---|
+| [Remote and CI operations](notes/remote-and-ci.md) | SSH timeout workaround; the host runner cannot reach github.com |
+
 ## Adding pages
 
 One page, one subject: a decision, a recurring problem, a subsystem. Link it
