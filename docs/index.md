@@ -23,13 +23,14 @@ claim goes stale silently and misleads the next session.
 
 | Page | Summary |
 |---|---|
-| [PLAN.md](PLAN.md) | Milestones, invariants, interface, open decisions, verification. Living page; M0, M0.5 and M1 done, M2 next |
+| [PLAN.md](PLAN.md) | Milestones, invariants, interface, open decisions, verification. Living page; M0 through M2 done, M3 next |
 
 ### Decisions
 
 | Page | Summary |
 |---|---|
 | [0001 — pattern engine and the `find` contract](decisions/0001-pattern-engine-and-find-contract.md) | `ast-grep-core` is the engine; `find` matches shapes, never resolves names |
+| [0002 — edit transactions and the `apply` contract](decisions/0002-edit-transactions.md) | YAML ops, hash-pinned targets, all-or-nothing writes, formatter policy |
 
 ### Operations
 
