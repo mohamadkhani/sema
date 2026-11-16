@@ -1,5 +1,6 @@
 mod fail;
 mod find;
+mod handle;
 mod lang;
 mod outline;
 mod project;
