@@ -83,7 +83,7 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
     Ok(())
 }
 
-fn collect_paths(root: &Path) -> Vec<PathBuf> {
+pub(crate) fn collect_paths(root: &Path) -> Vec<PathBuf> {
     let mut paths = Vec::new();
     for entry in WalkBuilder::new(root).build() {
         let Ok(entry) = entry else { continue };
