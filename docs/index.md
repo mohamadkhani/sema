@@ -3,12 +3,6 @@
 Durable memory for sessions working on `codec`. Start with the plan, then read
 only the pages a task needs.
 
-## Plan
-
-- [PLAN.md](PLAN.md) — milestones, invariants, interface contract, open
-  decisions, and how to verify a change. This is the living plan; its history
-  lives in git.
-
 ## Conventions
 
 Two kinds of writing live here and they behave differently:
@@ -25,9 +19,17 @@ claim goes stale silently and misleads the next session.
 
 ## Index
 
+### Plan
+
 | Page | Summary |
 |---|---|
-| [PLAN.md](PLAN.md) | The plan: M0 and M0.5 done, M1 `find` next |
+| [PLAN.md](PLAN.md) | Milestones, invariants, interface, open decisions, verification. Living page; M0, M0.5 and M1 done, M2 next |
+
+### Decisions
+
+| Page | Summary |
+|---|---|
+| [0001 — pattern engine and the `find` contract](decisions/0001-pattern-engine-and-find-contract.md) | `ast-grep-core` is the engine; `find` matches shapes, never resolves names |
 
 ## Adding pages
 

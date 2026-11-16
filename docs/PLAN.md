@@ -1,7 +1,8 @@
 # codec — project plan
 
-Status as of 2026-11-16, at the M0.5 commit.
-Repository: `the working copy` (Rust, no remote yet).
+Status as of 2026-11-17, after M1 (commit `e78068f`).
+Repository: `the working copy` (Rust). `origin` is the upstream
+repository; `main` is the only long-lived branch.
 
 ## 1. What this is
 
@@ -46,6 +47,7 @@ codec outline <file> [--depth N] [--kind k1,k2]
 codec tree [PATH] [--depth N] [--kind k1,k2]
 codec show <file>::<symbol>[:LINE] [--sig] [--context N]
 codec show --in <file> <symbol> [--sig] [--context N]
+codec find '<pattern>' [--in PATH] [--lang java|rust] [--limit N]
 ```
 
 Handle grammar:
@@ -66,8 +68,14 @@ Exit codes, which agents branch on:
 | 2 | usage error or unsupported file type |
 | 3 | syntax errors make a structural answer unreliable |
 
-Supported languages: Java and Rust. Adding one means two edits in
-`src/lang.rs` (`classify`, `describe`) plus a grammar crate.
+`find` exits 0 when it finds nothing. It never exits 3: it prints the shapes it
+found and marks the scan with `!errors` or `!skipped`, because a partial parse
+does not make a shape match untrue, only possibly incomplete. `!truncated`
+marks a `--limit` cut and names the full count.
+
+Supported languages: Java and Rust. Adding one means updating `src/lang.rs`
+(mapping, `classify`, `describe`), the language dispatch in `src/find.rs`, and
+adding a grammar crate that `ast-grep-language` supports.
 
 ## 4. Milestones
 
@@ -78,8 +86,8 @@ previous one's acceptance criteria are met and recorded.
 |---|---|---|
 | M0 | `langs`, `outline`, `show`, handles, exit codes | done |
 | M0.5 | `tree`: project skeleton, parallel parse, gitignore | done |
-| M1 | `find`: structural patterns | next |
-| M2 | `apply`: atomic edits, validated, rollback | planned |
+| M1 | `find`: structural patterns | done |
+| M2 | `apply`: atomic edits, validated, rollback | next |
 | M3 | `check` / `fmt`, diagnostics as data | planned |
 | M4 | `refs`, then `callers` / `callees` | planned |
 | M5 | agent loop: budgets, compaction, replay | planned |
@@ -103,19 +111,31 @@ Acceptance, all met:
 - `--depth` counts declaration levels, not directory levels.
 - Counts always describe what the filter would print.
 
-### M1 — `find` (next)
+### M1 — `find` (done)
 
-Search by structure, not by text: patterns with metavariables (`$A`) and
-ellipsis, then replacement previews.
+Structural search with ast-grep patterns. The engine and the output contract
+are recorded in
+[`decisions/0001-pattern-engine-and-find-contract.md`](decisions/0001-pattern-engine-and-find-contract.md).
 
-Acceptance:
+Acceptance, all met:
 
-- `codec find 'foo($A)' --in src` returns handles plus byte ranges.
-- Patterns compile per language; a bad pattern is a usage error, not a crash.
-- Results are stable across runs for the same tree.
-- Reuse `ast_grep_core` as the matcher engine. Do not write a pattern engine.
+- `codec find 'total($A)' --in fixtures/Foo.java` prints
+  `fixtures/Foo.java::Foo.total:23 @449-461` and the matched text. Removing the
+  ` @...` suffix leaves a header `show` accepts.
+- Patterns compile per language. A bad pattern exits 2, including a syntax
+  error below a valid root; a pattern nesting more than 256 bracket levels is
+  rejected before ast-grep's recursion can overflow the stack.
+- Results are ordered by path, then byte offset, and repeat byte for byte.
+- Over clap_builder's `src/` (57 files, 944,351 bytes), `self.$M($$$A)` prints
+  502 matches in 94,937 bytes, 10x smaller than the corpus. `Path::new($A)`
+  prints 358 bytes. The scan still parses every file: 0.08-0.12 s.
+- Java fields declared on one line carry per-declarator anchors, so a match on
+  `label` is attributed to `Foo.label`, not `Foo.name`.
+- 45 integration tests pass; `clippy -D warnings` clean.
 
-Explicit non-goal: `find` must not claim to resolve names. It matches shapes.
+Deliberately not done: name resolution, replacement, any cross-file index.
+Known cost: each file is parsed twice, once for declarations and once by
+ast-grep. Revisit only if a measurement demands it.
 
 ### M2 — `apply`
 
@@ -172,17 +192,20 @@ about this project rest on this table, not on intuition.
 
 | Decision | Current leaning | Why it is open |
 |---|---|---|
-| Pattern engine | `ast_grep_core` | Mature, but couples the pattern language to ast-grep's |
 | Index storage | none until measured | Premature indexing is unearned maintenance |
 | Semantic layer | LSP client (M4+) | Accurate but per-language setup cost |
 | Edit DSL shape | atomic ops + macros | YAML envelope, raw code bodies |
 | Java semantics | Spoon or JDT | Needed only if Java refactors go beyond syntax |
 
+Decided on 2026-11-17: the pattern engine is `ast-grep-core` 0.51.3, and
+`find` matches shapes without claiming name resolution. See
+[`decisions/0001-pattern-engine-and-find-contract.md`](decisions/0001-pattern-engine-and-find-contract.md).
+
 ## 6. How to verify a change
 
 ```sh
 just lint    # cargo fmt --check + clippy -D warnings
-just test    # 20 integration tests
+just test    # 45 integration tests
 just dev-install
 ```
 

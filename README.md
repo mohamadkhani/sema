@@ -7,8 +7,8 @@ gives it the declaration skeleton instead: names, signatures, line ranges, and a
 stable symbol path it can address later. The output is line-oriented and meant
 for a model, not for a human, though `--pretty` is there when you want to look.
 
-**M0 scope: read-only.** No editing yet. This slice exists to answer one
-question: is the structural view actually cheaper than raw text?
+**Scope: read-only.** Navigation and search; no editing yet. This slice exists
+to answer one question: is the structural view actually cheaper than raw text?
 
 ## Build
 
@@ -42,6 +42,7 @@ codec outline <file> [--depth N] [--kind method,field,...]
 codec tree [PATH] [--depth N] [--kind method,field,...]
 codec show <file>::<symbol>[:LINE] [--sig] [--context N]
 codec show --in <file> <symbol> [--sig] [--context N]
+codec find '<pattern>' [--in PATH] [--lang java|rust] [--limit N]
 ```
 
 Global flag: `--pretty` adds indentation hints, full symbol paths, and line
@@ -121,6 +122,55 @@ byte range is what a text-level fallback needs to anchor an edit exactly.
 `--sig` stops at the opening brace. `--context N` widens the range to whole
 lines with `N` extra lines on each side.
 
+### find
+
+```sh
+$ codec find 'total($A)' --in fixtures/Foo.java
+fixtures/Foo.java::Foo.total:23 @449-461
+  total(items)
+```
+
+Patterns use ast-grep syntax: `$A` binds one node and `$$$A` binds a sequence.
+Matching is structural, so `total($A)` finds the call and not a comment or a
+string that spells the same text.
+
+The header is `<file>::<symbol>:<line> @<start>-<end>`. The symbol is the
+innermost declaration containing the match, taken from the file's own tree. It
+is a location address, not name resolution. `-` means the match sits outside
+every declaration. Snippet lines are indented by two spaces, so a header always
+starts at column 0, and a multi-line body stays readable.
+
+Drop the ` @...` suffix and the header is a `show` target:
+
+```sh
+$ codec find 'sum += $X' --in fixtures/Foo.java --limit 1
+fixtures/Foo.java::Foo.total:17 @331-339
+  sum += x
+$ codec show fixtures/Foo.java::Foo.total:17
+fixtures/Foo.java::Foo.total:14-20 @228-376
+public int total(List<Integer> items) {
+...
+```
+
+`--in` defaults to `.`, follows gitignore rules, and accepts a file or a
+directory. `--lang` restricts the search to one language, and a single file of
+the other language is a usage error. Ordering is by path, then byte offset, so
+the same tree always prints the same output.
+
+`--limit N` keeps the first N matches and ends with
+`!truncated: N of M matches; raise --limit for the rest`. A scan that met
+syntax errors ends with `!errors: ...`; a file that could not be read ends with
+`!skipped: ...`; a path with no supported files prints `!files: 0 ...`. These
+lines always start with `!` and never replace a match row.
+
+Zero matches on a clean tree prints nothing and exits 0. `find` never resolves
+names: `foo($A)` matches a call shape, not the `foo` a compiler would choose.
+That claim belongs to M4. A bad pattern, including one with a syntax error
+below a valid root, is a usage error (exit 2). Patterns are language specific;
+add `--lang` when a tree mixes languages and the pattern parses in only one.
+
+`--pretty` appends the file's 8-character content hash to each header.
+
 ## Handles
 
 A handle is `<file>::<symbol>`, and the symbol path is built from container
@@ -158,6 +208,10 @@ These are part of the interface; an agent branches on them.
 | 2 | usage error or unsupported file type |
 | 3 | file has syntax errors, structural lookup unreliable |
 
+`find` returns 0 when it finds nothing, and it never returns 3: it still prints
+the shapes it found and marks a degraded scan with `!errors`, `!skipped` or
+`!files` (see above).
+
 ## Measured cost
 
 Two real files, full text versus `outline`. Token counts are estimated as
@@ -169,7 +223,21 @@ Two real files, full text versus `outline`. Token counts are estimated as
 | `tree-sitter/binding_rust/lib.rs` (4153 lines) | ~37.5k tok | ~5.6k tok | 6x |
 
 The same holds at project level. `codec tree src --depth 2` on this repo's own
-`src/` costs ~1.3k tokens against ~8.1k for the eight source files.
+`src/` costs ~1.6k tokens against ~11.1k for the nine source files.
+
+`find` was measured the same way: one query over a whole corpus, counting only
+what reaches stdout. The corpus is clap_builder's `src/` (57 files, 944,351
+bytes, ~236k tokens).
+
+| Query | Matches | Output | Output vs corpus |
+|---|---|---|---|
+| `self.$M($$$A)` | 502 | 94,937 B (~23.7k tok) | 10x smaller |
+| `Path::new($A)` | 2 | 358 B (~90 tok) | 0.04% of corpus |
+
+A broad query saves much less: `fn $F($$$A) -> $$$R { $$$B }` on this repo's
+`src/` prints 22 bodies, 12,220 bytes against 44,555 bytes of source (3.6x).
+The scan parses every file even when nothing matches, so the saving is in
+output, not runtime: 0.08-0.12 s for the 57-file corpus.
 
 ## Design rules
 
@@ -188,7 +256,7 @@ The same holds at project level. `codec tree src --depth 2` on this repo's own
 |---|---|
 | M0 (done) | `langs`, `outline`, `show`, handles, exit codes |
 | M0.5 (done) | `tree`: project skeleton, parallel parse, gitignore |
-| M1 | `find` structural patterns, built on `ast_grep_core` |
+| M1 (done) | `find` structural patterns, built on `ast_grep_core` |
 | M2 | `apply`: atomic ops over byte ranges, parse-validated, rollback on failure |
 | M3 | `check` / `fmt` integration, diagnostics as structured data |
 | M4 | `refs` with `exact` / `guess` labels, then `callers` and `callees` |
