@@ -86,12 +86,13 @@ pub fn run(
 
     let mut out = String::new();
     out.push_str(&format!(
-        "{}::{}:{} @{}-{}\n",
+        "{}::{}:{} @{}-{} #{}\n",
         src.path.display(),
         entry.sym,
         entry_range(start_line, text),
         start_byte,
         end_byte,
+        handle::symbol_hash(&src, entry)
     ));
 
     if pretty {

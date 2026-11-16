@@ -21,6 +21,25 @@ fn codec(args: &[&str]) -> Run {
     }
 }
 
+/// First line of `show` output, which always carries the handle and hash.
+fn first_header(stdout: &str) -> &str {
+    stdout.lines().next().expect("header line")
+}
+
+/// The `@start-end` field of a header.
+fn header_range(header: &str) -> &str {
+    header
+        .split_once(" @")
+        .and_then(|(_, rest)| rest.split_once(' '))
+        .map(|(range, _)| range)
+        .expect("range field")
+}
+
+/// The `#hash` field of a header.
+fn header_hash(header: &str) -> &str {
+    header.rsplit_once(" #").expect("hash suffix").1
+}
+
 #[test]
 fn langs_lists_supported_languages() {
     let run = codec(&["langs"]);
@@ -120,6 +139,83 @@ fn show_resolves_by_unique_suffix() {
         run.stdout.contains("fixtures/point.rs::Point.origin"),
         "{}",
         run.stdout
+    );
+}
+
+#[test]
+fn show_header_carries_a_stable_symbol_hash() {
+    let first = codec(&["show", "fixtures/point.rs::Point.origin"]);
+    let second = codec(&["show", "fixtures/point.rs::Point.origin"]);
+    assert_eq!(first.code, 0, "{}", first.stderr);
+    assert_eq!(second.code, 0, "{}", second.stderr);
+    assert_eq!(first.stdout, second.stdout);
+
+    let header = first_header(&first.stdout);
+    let (head, hash) = header.rsplit_once(" #").expect("hash suffix");
+    assert_eq!(head, "fixtures/point.rs::Point.origin:11-13 @115-178");
+    assert_eq!(hash.len(), 8, "{header:?}");
+    assert!(hash.bytes().all(|b| b.is_ascii_hexdigit()), "{header:?}");
+}
+
+#[test]
+fn show_sig_keeps_the_full_declaration_hash() {
+    let full = codec(&["show", "fixtures/point.rs::Point.total"]);
+    let sig = codec(&["show", "fixtures/point.rs::Point.total", "--sig"]);
+    assert_eq!(full.code, 0, "{}", full.stderr);
+    assert_eq!(sig.code, 0, "{}", sig.stderr);
+
+    let full_header = first_header(&full.stdout);
+    let sig_header = first_header(&sig.stdout);
+    // The printed slices differ, so a hash taken from the slice would differ.
+    assert_ne!(header_range(full_header), header_range(sig_header));
+    assert_eq!(
+        header_hash(full_header),
+        header_hash(sig_header),
+        "{full_header:?} vs {sig_header:?}"
+    );
+    assert_eq!(header_hash(full_header).len(), 8, "{full_header:?}");
+}
+
+#[test]
+fn show_hash_changes_when_the_declaration_changes() {
+    let source =
+        std::fs::read_to_string(format!("{ROOT}/fixtures/point.rs")).expect("read fixture");
+    let file = std::env::temp_dir().join(format!(
+        "codec-show-hash-{}-{}.rs",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    std::fs::write(&file, &source).expect("write temp copy");
+    let path = file.to_str().expect("utf-8 path").to_string();
+
+    let before = codec(&["show", &format!("{path}::Point.origin")]);
+
+    // A harmless comment inside the body is enough to re-identify the target.
+    let edited = source.replacen(
+        "        Self { x: 0.0, y: 0.0 }\n",
+        "        Self { x: 0.0, y: 0.0 }\n        // harmless\n",
+        1,
+    );
+    assert_ne!(edited, source, "fixture body changed shape");
+    std::fs::write(&file, &edited).expect("write edited copy");
+
+    let after = codec(&["show", &format!("{path}::Point.origin")]);
+    std::fs::remove_file(&file).expect("cleanup");
+
+    assert_eq!(before.code, 0, "{}", before.stderr);
+    assert_eq!(after.code, 0, "{}", after.stderr);
+
+    let before_hash = header_hash(first_header(&before.stdout));
+    let after_hash = header_hash(first_header(&after.stdout));
+    assert_ne!(before_hash, after_hash, "{:?}", before.stdout);
+    assert_eq!(after_hash.len(), 8, "{:?}", after.stdout);
+    assert!(
+        after_hash.bytes().all(|b| b.is_ascii_hexdigit()),
+        "{:?}",
+        after.stdout
     );
 }
 

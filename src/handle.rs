@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use tree_sitter::Node;
 
 use crate::fail::{Failure, Result};
-use crate::source::Source;
+use crate::source::{self, Source};
 use crate::tree::{self, Entry};
 
 pub fn split_target<'a>(target: &'a str, file: Option<&'a Path>) -> Result<(PathBuf, String)> {
@@ -72,4 +72,10 @@ pub fn resolve_all<'t>(
             None => true,
         })
         .collect()
+}
+
+/// Content hash of the whole declaration, independent of `--sig` and
+/// `--context`, so it stays the stable identity of the target across edits.
+pub fn symbol_hash(src: &Source, entry: &Entry) -> String {
+    source::short_hash(&src.bytes()[entry.start_byte..entry.end_byte])
 }
