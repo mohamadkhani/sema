@@ -80,6 +80,21 @@ fn codec_stdin_cwd(args: &[&str], yaml: &str, cwd: &Path) -> Run {
     }
 }
 
+/// Same as `codec`, with a chosen working directory. `.codec.toml` discovery
+/// starts at the current directory, so tests that use a config need this.
+fn codec_in(args: &[&str], cwd: &Path) -> Run {
+    let out = Command::new(env!("CARGO_BIN_EXE_codec"))
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .expect("failed to run codec");
+    Run {
+        code: out.status.code().expect("killed by signal"),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    }
+}
+
 /// A unique directory under the system temp dir, removed on drop.
 struct TempDir {
     path: PathBuf,
@@ -115,6 +130,9 @@ impl TempDir {
 
     fn write_bytes(&self, name: &str, content: &[u8]) -> PathBuf {
         let target = self.path.join(name);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).expect("temp parent dir");
+        }
         std::fs::write(&target, content).expect("write temp file");
         target
     }
@@ -128,6 +146,18 @@ impl Drop for TempDir {
 
 fn read(path: &Path) -> String {
     std::fs::read_to_string(path).expect("read temp file")
+}
+
+/// A temp project whose Rust check prints one generic diagnostic for
+/// `src/a.rs`. The command runs from the project root, as configured checks do.
+fn generic_check_project(tag: &str) -> TempDir {
+    let dir = TempDir::new(tag);
+    dir.write(
+        ".codec.toml",
+        "[rust]\ncheck = \"echo 'src/a.rs:2:5: error: boom'\"\n",
+    );
+    dir.write("src/a.rs", "fn main() {}\n");
+    dir
 }
 
 /// The declaration hash `show` prints, used to pin an `apply` target.
@@ -2015,4 +2045,191 @@ fn apply_replacing_with_the_shown_body_is_idempotent() {
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(read(&file), original, "a copied body changed indentation");
+}
+
+#[test]
+fn check_parse_only_reports_syntax_errors() {
+    let run = codec(&["check", "--parse-only", "fixtures/broken.rs"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.stdout
+            .contains("fixtures/broken.rs:5-7 error parse syntax error"),
+        "{}",
+        run.stdout
+    );
+    assert_eq!(
+        run.stdout
+            .lines()
+            .filter(|line| line.starts_with("fixtures/broken.rs:"))
+            .count(),
+        1,
+        "{}",
+        run.stdout
+    );
+    // A syntax check reports rows; it is not a `find` scan with a footer.
+    assert!(!run.stdout.contains("!errors"), "{}", run.stdout);
+}
+
+#[test]
+fn check_parse_only_clean_file_is_silent() {
+    let run = codec(&["check", "--parse-only", "fixtures/point.rs"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+}
+
+#[test]
+fn check_reports_generic_diagnostics() {
+    let dir = generic_check_project("check-generic");
+    let run = codec_in(&["check", "src/a.rs"], &dir.path);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.stdout, "src/a.rs:2-2 error - boom\n");
+}
+
+#[test]
+fn check_parses_cargo_json() {
+    let available = Command::new("cargo")
+        .arg("--version")
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if !available {
+        eprintln!("skipping: cargo is unavailable");
+        return;
+    }
+
+    let dir = TempDir::new("check-cargo-json");
+    dir.write(
+        ".codec.toml",
+        "[rust]\ncheck = \"cargo check --quiet --message-format=json\"\n",
+    );
+    dir.write(
+        "Cargo.toml",
+        "[package]\nname = \"codec-check-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+    );
+    dir.write(
+        "src/main.rs",
+        "fn main() {\n    let _x: u32 = \"nope\";\n}\n",
+    );
+
+    let run = codec_in(&["check", "src/main.rs"], &dir.path);
+    assert_eq!(
+        run.code, 0,
+        "stderr: {}\nstdout: {}",
+        run.stderr, run.stdout
+    );
+    assert!(run.stdout.contains("error E0308"), "{}", run.stdout);
+    assert!(run.stdout.contains("mismatched types"), "{}", run.stdout);
+    // The raw JSON envelope, including `rendered`, never reaches the row.
+    assert!(!run.stdout.contains("\"rendered\""), "{}", run.stdout);
+}
+
+#[test]
+fn check_missing_command_exits_two() {
+    let dir = TempDir::new("check-missing-command");
+    dir.write(".codec.toml", "[rust]\nformat = \"rustfmt\"\n");
+    dir.write("src/a.rs", "fn main() {}\n");
+
+    let run = codec_in(&["check", "src/a.rs"], &dir.path);
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(run.stderr.contains("rust"), "{}", run.stderr);
+    assert!(run.stderr.contains(".codec.toml"), "{}", run.stderr);
+}
+
+#[test]
+fn check_missing_tool_exits_two() {
+    let dir = TempDir::new("check-missing-tool");
+    dir.write(
+        ".codec.toml",
+        "[rust]\ncheck = \"codec-no-such-tool-xyz\"\n",
+    );
+    dir.write("src/a.rs", "fn main() {}\n");
+
+    let run = codec_in(&["check", "src/a.rs"], &dir.path);
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(
+        run.stderr.contains("codec-no-such-tool-xyz"),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains(".codec.toml"), "{}", run.stderr);
+    assert!(!run.stderr.contains("panicked"), "{}", run.stderr);
+}
+
+#[test]
+fn check_filters_to_requested_paths() {
+    let dir = TempDir::new("check-filtered");
+    dir.write(
+        ".codec.toml",
+        "[rust]\ncheck = \"echo 'src/other.rs:1:1: error: elsewhere'\"\n",
+    );
+    dir.write("src/a.rs", "fn main() {}\n");
+
+    let run = codec_in(&["check", "src/a.rs"], &dir.path);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.stdout
+            .contains("!filtered: 1 diagnostic(s) outside the requested paths"),
+        "{}",
+        run.stdout
+    );
+    assert!(!run.stdout.contains("src/other.rs:"), "{}", run.stdout);
+}
+
+#[test]
+fn check_rejects_missing_path_and_unsupported_file() {
+    let dir = TempDir::new("check-bad-paths");
+
+    let missing = codec_in(&["check", "nope.rs"], &dir.path);
+    assert_eq!(missing.code, 1, "{}", missing.stderr);
+    assert!(
+        missing.stderr.contains("no such path"),
+        "{}",
+        missing.stderr
+    );
+
+    dir.write("notes.txt", "hello\n");
+    let unsupported = codec_in(&["check", "notes.txt"], &dir.path);
+    assert_eq!(unsupported.code, 2, "{}", unsupported.stderr);
+    assert!(
+        unsupported.stderr.contains("unsupported file type"),
+        "{}",
+        unsupported.stderr
+    );
+}
+
+#[test]
+fn check_no_config_exits_two() {
+    let dir = TempDir::new("check-no-config");
+    dir.write("src/a.rs", "fn main() {}\n");
+
+    let run = codec_in(&["check", "src/a.rs"], &dir.path);
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(
+        run.stderr.contains("no .codec.toml found"),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains("--parse-only"), "{}", run.stderr);
+}
+
+#[test]
+fn check_is_deterministic() {
+    let dir = generic_check_project("check-deterministic");
+    let first = codec_in(&["check", "src/a.rs"], &dir.path);
+    let second = codec_in(&["check", "src/a.rs"], &dir.path);
+    assert_eq!(first.code, 0, "{}", first.stderr);
+    assert_eq!(second.code, 0, "{}", second.stderr);
+    assert_eq!(first.stdout, second.stdout);
+    assert_eq!(first.stderr, second.stderr);
+}
+
+#[test]
+fn check_unknown_config_key_exits_two() {
+    let dir = TempDir::new("check-unknown-key");
+    dir.write(".codec.toml", "[rust]\nchek = \"cargo check\"\n");
+    dir.write("src/a.rs", "fn main() {}\n");
+
+    let run = codec_in(&["check", "src/a.rs"], &dir.path);
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(run.stderr.contains(".codec.toml"), "{}", run.stderr);
+    assert!(run.stderr.contains("unknown field"), "{}", run.stderr);
 }

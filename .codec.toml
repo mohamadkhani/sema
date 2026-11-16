@@ -1,0 +1,3 @@
+[rust]
+check = "cargo check --quiet --message-format=json"
+format = "rustfmt --edition 2024 --emit stdout"
