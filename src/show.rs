@@ -1,10 +1,11 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use tree_sitter::Node;
 
 use crate::fail::{Failure, Result};
+use crate::handle;
 use crate::source::Source;
-use crate::tree::{self, Entry};
+use crate::tree::Entry;
 
 pub fn run(
     target: &str,
@@ -13,29 +14,12 @@ pub fn run(
     context: usize,
     pretty: bool,
 ) -> Result<()> {
-    let (path, symbol) = split_target(target, file)?;
+    let (path, symbol) = handle::split_target(target, file)?;
     let src = Source::load(&path)?;
 
-    let (query, line_hint) = split_line_hint(&symbol);
+    let (query, line_hint) = handle::split_line_hint(&symbol);
 
-    let mut all: Vec<(Entry, Node)> = Vec::new();
-    tree::walk(
-        src.tree.root_node(),
-        src.bytes(),
-        src.lang,
-        None,
-        &mut |entry, node| all.push((entry.clone(), node)),
-    );
-
-    let mut matches: Vec<(Entry, Node)> = all
-        .iter()
-        .filter(|(entry, _)| matches_symbol(&entry.sym, query))
-        .filter(|(entry, _)| match line_hint {
-            Some(line) => entry.start_line <= line && line <= entry.end_line,
-            None => true,
-        })
-        .cloned()
-        .collect();
+    let mut matches = handle::resolve_all(&src, query, line_hint);
 
     if matches.is_empty() {
         let errors = src.error_count();
@@ -47,7 +31,7 @@ pub fn run(
                 ),
             ));
         }
-        return Err(not_found(query, &all));
+        return Err(not_found(query, &handle::declarations(&src)));
     }
     if matches.len() > 1 {
         matches.sort_by_key(|(entry, _)| entry.start_byte);
@@ -57,7 +41,7 @@ pub fn run(
                 "  {}::{}{:<6}  {}\n",
                 path.display(),
                 entry.sym,
-                line_suffix(entry),
+                entry.line_suffix(),
                 entry.display
             ));
         }
@@ -102,12 +86,13 @@ pub fn run(
 
     let mut out = String::new();
     out.push_str(&format!(
-        "{}::{}:{} @{}-{}\n",
+        "{}::{}:{} @{}-{} #{}\n",
         src.path.display(),
         entry.sym,
         entry_range(start_line, text),
         start_byte,
-        end_byte
+        end_byte,
+        handle::symbol_hash(&src, entry)
     ));
 
     if pretty {
@@ -123,43 +108,6 @@ pub fn run(
 
     print!("{out}");
     Ok(())
-}
-
-fn split_target<'a>(target: &'a str, file: Option<&'a Path>) -> Result<(PathBuf, String)> {
-    match file {
-        Some(path) => Ok((path.to_path_buf(), target.to_string())),
-        None => target.split_once("::").map_or_else(
-            || {
-                Err(Failure::usage(
-                    "expected <file>::<symbol>, or --in <file> <symbol>",
-                ))
-            },
-            |(path, symbol)| Ok((PathBuf::from(path), symbol.to_string())),
-        ),
-    }
-}
-
-/// `Foo.total:42` -> (`Foo.total`, Some(42))
-fn split_line_hint(symbol: &str) -> (&str, Option<usize>) {
-    if let Some((head, tail)) = symbol.rsplit_once(':')
-        && let Ok(line) = tail.parse::<usize>()
-        && !head.is_empty()
-    {
-        return (head, Some(line));
-    }
-    (symbol, None)
-}
-
-fn matches_symbol(sym: &str, query: &str) -> bool {
-    sym == query || sym.ends_with(&format!(".{query}"))
-}
-
-fn line_suffix(entry: &Entry) -> String {
-    if entry.start_line == entry.end_line {
-        format!(":{}", entry.start_line)
-    } else {
-        format!(":{}-{}", entry.start_line, entry.end_line)
-    }
 }
 
 fn entry_range(start_line: usize, text: &str) -> String {

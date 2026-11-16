@@ -1,14 +1,15 @@
 # codec
 
-Structural code navigation for agents.
+Structural code navigation and editing for agents.
 
 An agent that reads a whole file to find one method pays for every line. `codec`
 gives it the declaration skeleton instead: names, signatures, line ranges, and a
 stable symbol path it can address later. The output is line-oriented and meant
 for a model, not for a human, though `--pretty` is there when you want to look.
 
-**Scope: read-only.** Navigation and search; no editing yet. This slice exists
-to answer one question: is the structural view actually cheaper than raw text?
+**Scope: read and edit.** `outline`, `tree`, `show` and `find` read structure;
+`apply` writes it back through byte ranges inside a transaction. The bet is
+that addressing code by symbol is cheaper and safer than grep-and-rewrite.
 
 ## Build
 
@@ -43,6 +44,7 @@ codec tree [PATH] [--depth N] [--kind method,field,...]
 codec show <file>::<symbol>[:LINE] [--sig] [--context N]
 codec show --in <file> <symbol> [--sig] [--context N]
 codec find '<pattern>' [--in PATH] [--lang java|rust] [--limit N]
+codec apply [FILE] [--dry-run] [--no-fmt]
 ```
 
 Global flag: `--pretty` adds indentation hints, full symbol paths, and line
@@ -110,14 +112,16 @@ claim about who calls whom; see the roadmap for that.
 
 ```sh
 $ codec show fixtures/Foo.java::Foo.total:22
-fixtures/Foo.java::Foo.total:22-24 @382-477
+fixtures/Foo.java::Foo.total:22-24 @382-477 #0c812077
 public int total(List<Integer> items, int offset) {
         return total(items) + offset;
     }
 ```
 
-The header carries the symbol path, the line range, and the byte range. The
-byte range is what a text-level fallback needs to anchor an edit exactly.
+The header carries the symbol path, the line range, the byte range, and the
+content hash of the whole declaration. The byte range is what a text-level
+fallback needs to anchor an edit exactly; the hash is what `apply` checks before
+it writes. `--sig` and `--context` change the printed slice, never the hash.
 
 `--sig` stops at the opening brace. `--context N` widens the range to whole
 lines with `N` extra lines on each side.
@@ -171,6 +175,72 @@ add `--lang` when a tree mixes languages and the pattern parses in only one.
 
 `--pretty` appends the file's 8-character content hash to each header.
 
+### apply
+
+`apply` reads a YAML transaction from a file or stdin and applies every op in
+it as one change. This example edits a copy of `fixtures/Foo.java` at
+`/tmp/Foo.java`:
+
+```sh
+$ cat > /tmp/edit.yaml <<'YAML'
+ops:
+  - op: replace
+    target: /tmp/Foo.java::Foo.total:22
+    hash: 0c812077
+    body: |
+      public int total(List<Integer> items, int offset) {
+          return total(items) + offset + 1;
+      }
+YAML
+$ codec apply /tmp/edit.yaml --dry-run
+--- /tmp/Foo.java
++++ /tmp/Foo.java
+@@ -20,7 +20,7 @@
+...
+!dry-run: 1 op(s), 1 file(s); nothing written
+$ codec apply /tmp/edit.yaml
+applied /tmp/Foo.java @ae62657a
+```
+
+Every op needs `target` and `hash`. `target` is a `<file>::<symbol>` handle; the
+header from `find` and the symbol path from `show` or `outline` give it
+directly. A trailing `:line` disambiguates overloads. `hash` is the 8 hex
+characters after `#` in `show`'s header. It pins the declaration, not its line:
+a target that moved still applies, while changed contents or an unresolvable
+name exit 5 and write nothing.
+
+| `op` | Effect | Extra fields |
+|---|---|---|
+| `replace` | replace the declaration's bytes | `body` |
+| `delete` | remove the declaration's lines | — |
+| `insert_before` / `insert_after` | put a declaration beside the target | `body` |
+| `append_child` | add a member at the end of a container | `body` |
+| `insert_child` | add a member before a named sibling | `body`, `before` |
+
+`body` is raw code. Write it at any indentation: `apply` re-indents it to the
+target. A body containing a multi-line string or text block is inserted
+verbatim, then the formatter normalises the code around it without changing the
+literal. `before` names a direct child of the container by handle suffix; add a
+line hint when the sibling is overloaded.
+
+The transaction is all-or-nothing. Every op is resolved against the original
+bytes and validated in memory; files are re-parsed after editing and after
+formatting. If any result is invalid, `apply` exits 4 and writes nothing. Before
+the first write it re-reads every target and aborts with exit 5 if one changed
+meanwhile. Writes go through a temporary file and a rename; a failure restores
+files already written and exits 6.
+
+`--dry-run` prints a unified diff and writes nothing. Formatting runs by
+default: `rustfmt` for Rust with the nearest `rustfmt.toml`, `clang-format` for
+Java with the nearest `.clang-format` or a built-in 4-space style. A missing
+formatter is a usage error (exit 2); `--no-fmt` skips formatting and its
+requirements.
+
+Known limits: a Java field declared as `String name, label;` cannot be edited
+one declarator at a time (exit 2); edit the declaration as a whole. Higher-level
+ops such as `add_method` do not exist yet; when added they expand to these six.
+No op resolves names across files.
+
 ## Handles
 
 A handle is `<file>::<symbol>`, and the symbol path is built from container
@@ -207,6 +277,9 @@ These are part of the interface; an agent branches on them.
 | 1 | symbol or file not found, or ambiguous |
 | 2 | usage error or unsupported file type |
 | 3 | file has syntax errors, structural lookup unreliable |
+| 4 | edited text does not parse; nothing was written |
+| 5 | stale hash, or a target that changed or cannot be resolved |
+| 6 | cannot write the result |
 
 `find` returns 0 when it finds nothing, and it never returns 3: it still prints
 the shapes it found and marks a degraded scan with `!errors`, `!skipped` or
@@ -239,6 +312,15 @@ A broad query saves much less: `fn $F($$$A) -> $$$R { $$$B }` on this repo's
 The scan parses every file even when nothing matches, so the saving is in
 output, not runtime: 0.08-0.12 s for the 57-file corpus.
 
+`apply` carries a target, a hash, and the replacement body instead of the whole
+file. On clap_builder's `command.rs` (180,725 bytes, ~45.2k tokens), replacing
+`Command.arg` with the body `show` printed costs 213 bytes of `show` output plus
+282 bytes of transaction: 495 bytes (~124 tokens), 365x smaller than rewriting
+the file. For the 566-byte `fixtures/Foo.java` the same edit costs 412 bytes
+against 566, so small files see no saving. Applying to the 180 KB file takes
+36-39 ms without formatting and 116-118 ms with `rustfmt`; the fixture takes
+1 ms and 12 ms.
+
 ## Design rules
 
 - **Text is the source of truth.** The tree supplies addresses and ranges; it
@@ -257,7 +339,7 @@ output, not runtime: 0.08-0.12 s for the 57-file corpus.
 | M0 (done) | `langs`, `outline`, `show`, handles, exit codes |
 | M0.5 (done) | `tree`: project skeleton, parallel parse, gitignore |
 | M1 (done) | `find` structural patterns, built on `ast_grep_core` |
-| M2 | `apply`: atomic ops over byte ranges, parse-validated, rollback on failure |
+| M2 (done) | `apply`: atomic ops over byte ranges, hash-pinned, parse-validated, reformatted |
 | M3 | `check` / `fmt` integration, diagnostics as structured data |
 | M4 | `refs` with `exact` / `guess` labels, then `callers` and `callees` |
 | M5 | agent loop: budgets, structural compaction, replayable traces |

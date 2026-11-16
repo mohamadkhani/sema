@@ -1,6 +1,6 @@
 # codec — project plan
 
-Status as of 2026-11-17, after M1 (commit `e78068f`).
+Status as of 2026-11-17, after M2 (commit `36fb436`).
 Repository: `the working copy` (Rust). `origin` is the upstream
 repository; `main` is the only long-lived branch.
 
@@ -48,6 +48,7 @@ codec tree [PATH] [--depth N] [--kind k1,k2]
 codec show <file>::<symbol>[:LINE] [--sig] [--context N]
 codec show --in <file> <symbol> [--sig] [--context N]
 codec find '<pattern>' [--in PATH] [--lang java|rust] [--limit N]
+codec apply [FILE] [--dry-run] [--no-fmt]
 ```
 
 Handle grammar:
@@ -59,6 +60,10 @@ Handle grammar:
 | `path::Trait@Type.member` | Rust trait impl member |
 | `path::Name:42` | line hint, only to disambiguate overloads |
 
+`show` prints the declaration's content hash after the byte range
+(`#0c812077`). `apply` refuses a transaction without it; the hash pins contents,
+not a line, so a moved declaration still matches.
+
 Exit codes, which agents branch on:
 
 | Code | Meaning |
@@ -67,15 +72,24 @@ Exit codes, which agents branch on:
 | 1 | not found, or ambiguous |
 | 2 | usage error or unsupported file type |
 | 3 | syntax errors make a structural answer unreliable |
+| 4 | the edited text does not parse; nothing was written |
+| 5 | stale hash, or a target that changed or cannot be resolved |
+| 6 | cannot write the result |
 
 `find` exits 0 when it finds nothing. It never exits 3: it prints the shapes it
 found and marks the scan with `!errors` or `!skipped`, because a partial parse
 does not make a shape match untrue, only possibly incomplete. `!truncated`
 marks a `--limit` cut and names the full count.
 
+`apply` exits 5 when a hash no longer matches or a target cannot be re-resolved,
+and 6 when a write fails after validation. It re-reads every target before
+writing, so a file changed during the transaction is a conflict, never a lost
+update.
+
 Supported languages: Java and Rust. Adding one means updating `src/lang.rs`
-(mapping, `classify`, `describe`), the language dispatch in `src/find.rs`, and
-adding a grammar crate that `ast-grep-language` supports.
+(mapping, `classify`, `describe`), the language dispatch in `src/find.rs`, the
+formatter choice in `src/apply.rs`, and adding a grammar crate that
+`ast-grep-language` supports.
 
 ## 4. Milestones
 
@@ -87,8 +101,8 @@ previous one's acceptance criteria are met and recorded.
 | M0 | `langs`, `outline`, `show`, handles, exit codes | done |
 | M0.5 | `tree`: project skeleton, parallel parse, gitignore | done |
 | M1 | `find`: structural patterns | done |
-| M2 | `apply`: atomic edits, validated, rollback | next |
-| M3 | `check` / `fmt`, diagnostics as data | planned |
+| M2 | `apply`: atomic edits, validated, rollback | done |
+| M3 | `check` / `fmt`, diagnostics as data | next |
 | M4 | `refs`, then `callers` / `callees` | planned |
 | M5 | agent loop: budgets, compaction, replay | planned |
 | M6 | benchmark against `str_replace` and `apply_patch` | planned |
@@ -137,20 +151,37 @@ Deliberately not done: name resolution, replacement, any cross-file index.
 Known cost: each file is parsed twice, once for declarations and once by
 ast-grep. Revisit only if a measurement demands it.
 
-### M2 — `apply`
+### M2 — `apply` (done)
 
-Atomic operations over byte ranges, applied as one transaction.
+Transactions of structural edits. The envelope, hash contract, and failure
+model are recorded in
+[`decisions/0002-edit-transactions.md`](decisions/0002-edit-transactions.md).
 
-- Operations: `replace`, `insert_before`, `insert_after`, `append_child`,
-  `insert_child`, `delete`. Higher-level moves (`add_method`, `add_import`)
-  are macros that expand to these.
-- A transaction is all-or-nothing: re-parse after applying; if the tree is
-  invalid, write nothing and exit 4.
-- `--dry-run` prints the diff and touches nothing.
-- Handles carry a content hash; a stale hash with an unresolvable symbol is a
-  conflict (exit 5), not a guess.
-- Format afterwards with the language's formatter; the model never spends
-  tokens on whitespace.
+Acceptance, all met:
+
+- `codec apply` takes a YAML `ops:` list of `replace`, `insert_before`,
+  `insert_after`, `append_child`, `insert_child`, and `delete`. Each target is
+  a handle plus the 8-hex declaration hash printed by `show`; edits use byte
+  ranges, never line numbers.
+- Every op is resolved against the original bytes. Files are re-parsed after
+  editing and after formatting; an invalid result exits 4 and writes nothing.
+  A stale or unresolvable hash exits 5. Malformed envelopes and overlapping
+  edits exit 2; a target with syntax errors exits 3.
+- `--dry-run` prints a unified diff and writes nothing. A before-write re-read
+  turns a concurrent change into exit 5.
+- Multi-file transactions validate everything before the first rename and
+  restore already-written files on failure (exit 6).
+- `rustfmt` and `clang-format` run after a successful apply, reading the
+  project's config; `--no-fmt` opts out. A missing formatter exits 2.
+- Replacing `Command.arg` in clap_builder's `command.rs` (180,725 bytes) costs
+  213 bytes of `show` output plus 282 bytes of transaction, 365x smaller than
+  the file. On the 566-byte `Foo.java` the same edit costs 412 bytes against
+  566, so small files do not save.
+- 89 integration tests pass; `clippy -D warnings` clean.
+
+Deliberately not done: `add_method`/`add_import` macros, semantic refactors,
+cross-file edits, and whole-file reformatting beyond the configured formatter.
+A Java multi-declarator field must be edited as a whole.
 
 ### M3 — verification loop
 
@@ -194,18 +225,22 @@ about this project rest on this table, not on intuition.
 |---|---|---|
 | Index storage | none until measured | Premature indexing is unearned maintenance |
 | Semantic layer | LSP client (M4+) | Accurate but per-language setup cost |
-| Edit DSL shape | atomic ops + macros | YAML envelope, raw code bodies |
 | Java semantics | Spoon or JDT | Needed only if Java refactors go beyond syntax |
 
 Decided on 2026-11-17: the pattern engine is `ast-grep-core` 0.51.3, and
 `find` matches shapes without claiming name resolution. See
 [`decisions/0001-pattern-engine-and-find-contract.md`](decisions/0001-pattern-engine-and-find-contract.md).
 
+Decided on 2026-11-17: the edit DSL is a YAML `ops:` envelope of six atomic
+operations with raw code bodies and per-declaration hashes. See
+[`decisions/0002-edit-transactions.md`](decisions/0002-edit-transactions.md).
+Macros will expand to these operations when added.
+
 ## 6. How to verify a change
 
 ```sh
 just lint    # cargo fmt --check + clippy -D warnings
-just test    # 45 integration tests
+just test    # 89 integration tests
 just dev-install
 ```
 

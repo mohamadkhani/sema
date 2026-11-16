@@ -11,6 +11,9 @@ blake3 = "1.8.7"
 clap = { version = "4.6.7", features = ["derive"] }
 ignore = "0.4.34"
 rayon = "1.12.0"
+serde = { version = "1", features = ["derive"] }
+serde_yaml_ng = "0.10"
+similar = "3.2"
 tree-sitter = "0.27.2"
 tree-sitter-java = "0.23.5"
 tree-sitter-rust = "0.24.2"

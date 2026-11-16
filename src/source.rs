@@ -17,17 +17,15 @@ pub struct Source {
 
 impl Source {
     pub fn load(path: &Path) -> Result<Self> {
-        let lang = Lang::from_path(path).ok_or_else(|| {
-            Failure::new(
-                USAGE,
-                format!(
-                    "unsupported file type: {}\nsupported: .java .rs",
-                    path.display()
-                ),
-            )
-        })?;
+        ensure_supported(path)?;
         let text = fs::read_to_string(path)
             .map_err(|e| Failure::not_found(format!("cannot read {}: {e}", path.display())))?;
+        Self::parse(path, text)
+    }
+
+    /// Parse text that is not on disk, such as a proposed transaction result.
+    pub fn parse(path: &Path, text: String) -> Result<Self> {
+        let lang = ensure_supported(path)?;
 
         let mut parser = Parser::new();
         parser.set_language(&lang.language()).map_err(|e| {
@@ -55,6 +53,18 @@ impl Source {
     pub fn error_count(&self) -> usize {
         count_errors(self.tree.root_node())
     }
+}
+
+fn ensure_supported(path: &Path) -> Result<Lang> {
+    Lang::from_path(path).ok_or_else(|| {
+        Failure::new(
+            USAGE,
+            format!(
+                "unsupported file type: {}\nsupported: .java .rs",
+                path.display()
+            ),
+        )
+    })
 }
 
 fn count_errors(node: tree_sitter::Node) -> usize {

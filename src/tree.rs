@@ -28,6 +28,15 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// `:14` or `:14-20`, used wherever a candidate needs a line hint.
+    pub fn line_suffix(&self) -> String {
+        if self.start_line == self.end_line {
+            format!(":{}", self.start_line)
+        } else {
+            format!(":{}-{}", self.start_line, self.end_line)
+        }
+    }
+
     /// `Foo.total:24-60`
     pub fn render(&self, pretty: bool) -> String {
         self.render_indented(self.depth, pretty)
@@ -174,20 +183,25 @@ pub fn line_range(node: Node) -> (usize, usize) {
 
 /// A Java `field_declaration` can declare several variables. Its outline rows
 /// share the declaration's range, so a caller locating a byte inside one
-/// declarator cannot tell which name it belongs to. Anchor each row to its
-/// own `variable_declarator` instead.
+/// declarator cannot tell which name it belongs to. Only in that case does
+/// each row anchor to its own `variable_declarator`; a single-declarator field
+/// keeps the whole node, exactly like every other declaration, so an edit that
+/// replaces the declaration is not mistaken for a shared line.
 fn anchor_range(node: Node, lang: Lang, label: &str, segment: &str, src: &[u8]) -> (usize, usize) {
     if lang == Lang::Java && label == "field" {
         let mut cursor = node.walk();
-        for child in node.children(&mut cursor) {
-            if child.kind() != "variable_declarator" {
-                continue;
-            }
-            let Some(name) = field_text(child, "name", src) else {
-                continue;
-            };
-            if squash(&name) == segment {
-                return (child.start_byte(), child.end_byte());
+        let declarators: Vec<Node> = node
+            .children(&mut cursor)
+            .filter(|child| child.kind() == "variable_declarator")
+            .collect();
+        if declarators.len() > 1 {
+            for child in declarators {
+                let Some(name) = field_text(child, "name", src) else {
+                    continue;
+                };
+                if squash(&name) == segment {
+                    return (child.start_byte(), child.end_byte());
+                }
             }
         }
     }
