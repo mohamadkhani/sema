@@ -1,4 +1,5 @@
 mod fail;
+mod find;
 mod lang;
 mod outline;
 mod project;
@@ -85,6 +86,21 @@ enum Cmd {
         #[arg(long, default_value_t = 0, value_name = "N")]
         context: usize,
     },
+
+    /// Search for a structural pattern.
+    Find {
+        /// Pattern with metavariables, e.g. `foo($A)` or `fn $F($$$A) { $$$B }`.
+        pattern: String,
+        /// File or directory to search.
+        #[arg(long = "in", default_value = ".", value_name = "PATH")]
+        in_path: PathBuf,
+        /// Only search this language.
+        #[arg(long, value_name = "L")]
+        lang: Option<Lang>,
+        /// Stop after N matches.
+        #[arg(long, value_name = "N")]
+        limit: Option<usize>,
+    },
 }
 
 fn main() -> ExitCode {
@@ -114,6 +130,12 @@ fn main() -> ExitCode {
             sig,
             context,
         } => show::run(&target, file.as_deref(), sig, context, cli.pretty),
+        Cmd::Find {
+            pattern,
+            in_path,
+            lang,
+            limit,
+        } => find::run(&pattern, &in_path, lang, limit, cli.pretty),
     };
 
     match result {

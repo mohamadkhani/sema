@@ -1,0 +1,346 @@
+//! Structural search: match an ast-grep pattern in every supported file.
+//!
+//! A match is addressed by file, innermost enclosing declaration, line, and
+//! byte range. The symbol column is a location address taken from the tree;
+//! `find` never claims name resolution.
+
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
+
+use ast_grep_core::Pattern;
+use ast_grep_core::matcher::DumpPattern;
+use ast_grep_language::{Java, LanguageExt, Rust};
+use rayon::prelude::*;
+
+use crate::fail::{Failure, Result, USAGE};
+use crate::lang::Lang;
+use crate::project::collect_paths;
+use crate::source::Source;
+use crate::tree::{self, Entry};
+
+/// Deeper patterns overflow ast-grep's recursive pattern conversion. Reject
+/// them as usage errors instead of crashing the process.
+const MAX_PATTERN_NESTING: usize = 256;
+
+/// One match, with everything needed to render its row.
+struct Hit {
+    path: PathBuf,
+    symbol: String,
+    line: usize,
+    start: usize,
+    end: usize,
+    text: String,
+    hash: String,
+}
+
+pub fn run(
+    pattern: &str,
+    in_path: &Path,
+    lang: Option<Lang>,
+    limit: Option<usize>,
+    pretty: bool,
+) -> Result<()> {
+    if pattern.trim().is_empty() {
+        return Err(Failure::usage(
+            "pattern is empty; pass a structural pattern such as 'fn $F($$$A)'",
+        ));
+    }
+    if bracket_depth(pattern) > MAX_PATTERN_NESTING {
+        return Err(Failure::usage(format!(
+            "pattern nests deeper than {MAX_PATTERN_NESTING} levels"
+        )));
+    }
+    if limit == Some(0) {
+        return Err(Failure::usage("--limit must be at least 1"));
+    }
+
+    let single = in_path.is_file();
+    if !single && !in_path.is_dir() {
+        return Err(Failure::not_found(format!(
+            "no such path: {}",
+            in_path.display()
+        )));
+    }
+    if single && Lang::from_path(in_path).is_none() {
+        return Err(Failure::new(
+            USAGE,
+            format!(
+                "unsupported file type: {}\nsupported: .java .rs",
+                in_path.display()
+            ),
+        ));
+    }
+    if single
+        && let (Some(only), Some(actual)) = (lang, Lang::from_path(in_path))
+        && only != actual
+    {
+        return Err(Failure::new(
+            USAGE,
+            format!(
+                "{} is {}, not {}; drop --lang or point --in at a {} file",
+                in_path.display(),
+                actual.name(),
+                only.name(),
+                only.name()
+            ),
+        ));
+    }
+
+    let mut paths = if single {
+        vec![in_path.to_path_buf()]
+    } else {
+        collect_paths(in_path)
+    };
+    if let Some(only) = lang {
+        paths.retain(|path| Lang::from_path(path) == Some(only));
+    }
+    if paths.is_empty() {
+        println!("!files: 0 supported files under {}", in_path.display());
+        return Ok(());
+    }
+
+    let groups: Vec<(Lang, Vec<PathBuf>)> = Lang::ALL
+        .into_iter()
+        .filter(|candidate| lang.is_none_or(|only| only == *candidate))
+        .map(|candidate| {
+            let files: Vec<PathBuf> = paths
+                .iter()
+                .filter(|path| Lang::from_path(path) == Some(candidate))
+                .cloned()
+                .collect();
+            (candidate, files)
+        })
+        .filter(|(_, files)| !files.is_empty())
+        .collect();
+
+    // Patterns are language specific: compile once per language present. A
+    // bad pattern must fail before anything reaches stdout.
+    let names: Vec<&str> = groups.iter().map(|(l, _)| l.name()).collect();
+    let mut hits = Vec::new();
+    let mut error_files = 0;
+    let mut skipped_files = 0;
+    for (group_lang, files) in &groups {
+        let others: Vec<&str> = names
+            .iter()
+            .copied()
+            .filter(|name| *name != group_lang.name())
+            .collect();
+        let scan = match *group_lang {
+            Lang::Java => scan(Java, pattern, *group_lang, &others, files, single)?,
+            Lang::Rust => scan(Rust, pattern, *group_lang, &others, files, single)?,
+        };
+        hits.extend(scan.hits);
+        error_files += scan.error_files;
+        skipped_files += scan.skipped_files;
+    }
+
+    hits.sort_by(|a, b| {
+        a.path
+            .cmp(&b.path)
+            .then_with(|| a.start.cmp(&b.start))
+            .then_with(|| a.end.cmp(&b.end))
+    });
+
+    render(&hits, limit, pretty, error_files, skipped_files);
+    Ok(())
+}
+
+struct Scan {
+    hits: Vec<Hit>,
+    error_files: usize,
+    skipped_files: usize,
+}
+
+struct FileScan {
+    hits: Vec<Hit>,
+    has_errors: bool,
+}
+
+fn scan<L>(
+    lang: L,
+    pattern: &str,
+    pattern_lang: Lang,
+    others: &[&str],
+    files: &[PathBuf],
+    strict: bool,
+) -> Result<Scan>
+where
+    L: LanguageExt + Copy + Sync,
+{
+    let query = Pattern::try_new(pattern, lang)
+        .map_err(|err| pattern_failure(pattern_lang, others, err))?;
+    if pattern_has_error(&query, &lang) {
+        return Err(pattern_failure(
+            pattern_lang,
+            others,
+            "the pattern contains syntax errors",
+        ));
+    }
+
+    let rows: Vec<Result<Option<FileScan>>> = files
+        .par_iter()
+        .map(|path| {
+            let src = match Source::load(path) {
+                Ok(src) => src,
+                Err(err) if strict => return Err(err),
+                Err(_) => return Ok(None),
+            };
+            let has_errors = src.error_count() > 0;
+
+            let mut decls = Vec::new();
+            tree::walk(
+                src.tree.root_node(),
+                src.bytes(),
+                src.lang,
+                None,
+                &mut |entry, _| decls.push(entry.clone()),
+            );
+
+            let grep = lang.ast_grep(&src.text);
+            let mut found = Vec::new();
+            for node in grep.root().find_all(&query) {
+                let range = node.range();
+                found.push(Hit {
+                    path: path.clone(),
+                    symbol: enclosing(&decls, range.start)
+                        .map_or_else(|| "-".to_string(), |entry| entry.sym.clone()),
+                    line: node.start_pos().line() + 1,
+                    start: range.start,
+                    end: range.end,
+                    text: node.text().into_owned(),
+                    hash: src.hash.clone(),
+                });
+            }
+            Ok(Some(FileScan {
+                hits: found,
+                has_errors,
+            }))
+        })
+        .collect();
+
+    let mut scan = Scan {
+        hits: Vec::new(),
+        error_files: 0,
+        skipped_files: 0,
+    };
+    for row in rows {
+        match row? {
+            Some(file) => {
+                scan.hits.extend(file.hits);
+                scan.error_files += usize::from(file.has_errors);
+            }
+            None => scan.skipped_files += 1,
+        }
+    }
+    Ok(scan)
+}
+
+/// `Pattern::has_error` only inspects the root. A pattern such as
+/// `let $A = ;` parses with an `ERROR` node below a valid root and would
+/// otherwise match nothing, passing a mistake off as a negative answer.
+fn pattern_has_error<L: LanguageExt>(query: &Pattern, lang: &L) -> bool {
+    let ts = lang.get_ts_language();
+    let Some(dump) = query.dump(&|id| {
+        ts.node_kind_for_id(id)
+            .map(|kind| Cow::Owned(kind.to_owned()))
+    }) else {
+        return query.has_error();
+    };
+    dump_has_error(&dump)
+}
+
+fn dump_has_error(dump: &DumpPattern<'_>) -> bool {
+    dump.kind.as_deref() == Some("ERROR") || dump.children.iter().any(dump_has_error)
+}
+
+/// Highest bracket nesting in the pattern. A cheap guard against patterns
+/// that would overflow ast-grep's recursive conversion.
+fn bracket_depth(pattern: &str) -> usize {
+    let mut depth = 0usize;
+    let mut max = 0usize;
+    for ch in pattern.chars() {
+        match ch {
+            '(' | '[' | '{' => {
+                depth += 1;
+                max = max.max(depth);
+            }
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    max
+}
+
+fn pattern_failure(lang: Lang, others: &[&str], err: impl std::fmt::Display) -> Failure {
+    let mut msg = format!("pattern is not valid for {}: {err}", lang.name());
+    if !others.is_empty() {
+        msg.push_str(&format!(
+            "\npatterns are language specific; if this pattern is {} code, retry with --lang {}",
+            others.join(" or "),
+            others.join(" or ")
+        ));
+    }
+    Failure::new(USAGE, msg)
+}
+
+/// Innermost declaration containing `start`: latest anchor, then narrowest.
+fn enclosing(decls: &[Entry], start: usize) -> Option<&Entry> {
+    decls
+        .iter()
+        .filter(|entry| entry.anchor_start_byte <= start && start < entry.anchor_end_byte)
+        .max_by(|a, b| {
+            a.anchor_start_byte
+                .cmp(&b.anchor_start_byte)
+                .then_with(|| b.anchor_end_byte.cmp(&a.anchor_end_byte))
+        })
+}
+
+fn render(
+    hits: &[Hit],
+    limit: Option<usize>,
+    pretty: bool,
+    error_files: usize,
+    skipped_files: usize,
+) {
+    let total = hits.len();
+    let shown = limit.map_or(total, |n| n.min(total));
+
+    let mut out = String::new();
+    for hit in hits.iter().take(shown) {
+        out.push_str(&format!(
+            "{}::{}:{} @{}-{}",
+            hit.path.display(),
+            hit.symbol,
+            hit.line,
+            hit.start,
+            hit.end
+        ));
+        if pretty {
+            out.push_str(&format!(" #{}", hit.hash));
+        }
+        out.push('\n');
+        for line in hit.text.lines() {
+            out.push_str("  ");
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if let Some(limit) = limit
+        && total > limit
+    {
+        out.push_str(&format!(
+            "!truncated: {shown} of {total} matches; raise --limit for the rest\n"
+        ));
+    }
+    if error_files > 0 {
+        out.push_str(&format!(
+            "!errors: {error_files} file(s) with syntax errors; matches there may be incomplete\n"
+        ));
+    }
+    if skipped_files > 0 {
+        out.push_str(&format!(
+            "!skipped: {skipped_files} file(s) could not be read; matches there are missing\n"
+        ));
+    }
+    print!("{out}");
+}

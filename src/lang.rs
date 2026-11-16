@@ -3,7 +3,7 @@ use std::path::Path;
 use tree_sitter::Language;
 
 /// A supported language.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, clap::ValueEnum)]
 pub enum Lang {
     Java,
     Rust,

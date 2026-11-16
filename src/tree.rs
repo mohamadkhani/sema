@@ -20,6 +20,11 @@ pub struct Entry {
     pub end_line: usize,
     pub start_byte: usize,
     pub end_byte: usize,
+    /// The declaration's own address inside a node that declares several
+    /// names at once, such as Java `String name, label;`. It equals the
+    /// whole node for every other declaration.
+    pub anchor_start_byte: usize,
+    pub anchor_end_byte: usize,
 }
 
 impl Entry {
@@ -117,6 +122,8 @@ where
                 }
             };
             let (start_line, end_line) = line_range(child);
+            let (anchor_start_byte, anchor_end_byte) =
+                anchor_range(child, ctx.lang, decl.label, segment, ctx.src);
             f(
                 &Entry {
                     depth: ctx.path.len(),
@@ -127,6 +134,8 @@ where
                     end_line,
                     start_byte: child.start_byte(),
                     end_byte: child.end_byte(),
+                    anchor_start_byte,
+                    anchor_end_byte,
                 },
                 child,
             );
@@ -161,6 +170,28 @@ pub fn line_range(node: Node) -> (usize, usize) {
         end -= 1;
     }
     (start, end)
+}
+
+/// A Java `field_declaration` can declare several variables. Its outline rows
+/// share the declaration's range, so a caller locating a byte inside one
+/// declarator cannot tell which name it belongs to. Anchor each row to its
+/// own `variable_declarator` instead.
+fn anchor_range(node: Node, lang: Lang, label: &str, segment: &str, src: &[u8]) -> (usize, usize) {
+    if lang == Lang::Java && label == "field" {
+        let mut cursor = node.walk();
+        for child in node.children(&mut cursor) {
+            if child.kind() != "variable_declarator" {
+                continue;
+            }
+            let Some(name) = field_text(child, "name", src) else {
+                continue;
+            };
+            if squash(&name) == segment {
+                return (child.start_byte(), child.end_byte());
+            }
+        }
+    }
+    (node.start_byte(), node.end_byte())
 }
 
 /// `(display, path_segment)` pairs. Most declarations have exactly one.

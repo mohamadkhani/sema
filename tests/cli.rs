@@ -250,3 +250,304 @@ fn tree_missing_path_exits_one() {
     assert_eq!(run.code, 1);
     assert!(run.stderr.contains("no such path"), "{}", run.stderr);
 }
+
+#[test]
+fn find_rust_pattern_reports_symbol_and_range() {
+    let run = codec(&["find", "sum += $X", "--in", "fixtures/point.rs"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "fixtures/point.rs::Point.total:18 @277-285\n  sum += x\n"
+    );
+    assert!(!run.stdout.contains('\u{1b}'), "agent output must be plain");
+}
+
+#[test]
+fn find_java_pattern_reports_member_symbol() {
+    let run = codec(&["find", "total($A)", "--in", "fixtures/Foo.java"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "fixtures/Foo.java::Foo.total:23 @449-461\n  total(items)\n"
+    );
+}
+
+#[test]
+fn find_without_enclosing_declaration_prints_dash() {
+    let run = codec(&["find", "use $A;", "--in", "fixtures/point.rs"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "fixtures/point.rs::-:1 @0-13\n  use std::fmt;\n"
+    );
+}
+
+#[test]
+fn find_multiline_snippet_keeps_indentation() {
+    let run = codec(&[
+        "find",
+        "pub fn origin() -> Self { $$$B }",
+        "--in",
+        "fixtures/point.rs",
+    ]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "fixtures/point.rs::Point.origin:11 @115-178\n  pub fn origin() -> Self {\n          Self { x: 0.0, y: 0.0 }\n      }\n"
+    );
+}
+
+#[test]
+fn find_attributes_multi_declarator_field_to_the_right_name() {
+    let name = codec(&["find", "name", "--in", "fixtures/Foo.java"]);
+    assert_eq!(name.code, 0, "{}", name.stderr);
+    assert_eq!(
+        name.stdout,
+        "fixtures/Foo.java::Foo.name:8 @147-151\n  name\n"
+    );
+
+    let label = codec(&["find", "label", "--in", "fixtures/Foo.java"]);
+    assert_eq!(label.code, 0, "{}", label.stderr);
+    assert_eq!(
+        label.stdout,
+        "fixtures/Foo.java::Foo.label:8 @153-158\n  label\n"
+    );
+}
+
+#[test]
+fn find_empty_pattern_exits_two() {
+    let run = codec(&["find", "", "--in", "fixtures"]);
+    assert_eq!(run.code, 2);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+    assert!(run.stderr.contains("pattern"), "{}", run.stderr);
+}
+
+#[test]
+fn find_pattern_bad_for_one_language_exits_two_naming_language() {
+    let run = codec(&["find", "sum += 1; sum += 2;", "--in", "fixtures"]);
+    assert_eq!(run.code, 2);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+    assert!(run.stderr.contains("pattern"), "{}", run.stderr);
+    assert!(run.stderr.contains("java"), "{}", run.stderr);
+    assert!(run.stderr.contains("--lang rust"), "{}", run.stderr);
+}
+
+#[test]
+fn find_invalid_syntax_pattern_exits_two() {
+    let run = codec(&["find", "fn (", "--in", "fixtures/point.rs"]);
+    assert_eq!(run.code, 2);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+    assert!(run.stderr.contains("pattern"), "{}", run.stderr);
+}
+
+#[test]
+fn find_pattern_with_nested_syntax_error_exits_two() {
+    // The root parses as a `let` statement; only the missing initializer is
+    // an ERROR node, so a root-only check would accept this pattern.
+    let run = codec(&["find", "let $A = ;", "--in", "fixtures/point.rs"]);
+    assert_eq!(run.code, 2);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+    assert!(run.stderr.contains("syntax errors"), "{}", run.stderr);
+}
+
+#[test]
+fn find_rejects_deeply_nested_pattern_without_crashing() {
+    let nested = format!("{}x{}", "(".repeat(600), ")".repeat(600));
+    let run = codec(&["find", &nested, "--in", "fixtures/point.rs"]);
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(run.stderr.contains("nests deeper"), "{}", run.stderr);
+}
+
+#[test]
+fn find_is_deterministic() {
+    let first = codec(&["find", "sum += $X", "--in", "fixtures"]);
+    let second = codec(&["find", "sum += $X", "--in", "fixtures"]);
+    assert_eq!(first.code, 0, "{}", first.stderr);
+    assert_eq!(second.code, 0, "{}", second.stderr);
+    assert_eq!(first.stdout, second.stdout);
+    let java = first.stdout.find("Foo.java").expect("java match");
+    let rust = first.stdout.find("point.rs").expect("rust match");
+    assert!(java < rust, "{}", first.stdout);
+}
+
+#[test]
+fn find_limit_truncates_and_marks() {
+    let all = codec(&["find", "$A", "--in", "fixtures"]);
+    assert_eq!(all.code, 0, "{}", all.stderr);
+    let total = all
+        .stdout
+        .lines()
+        .filter(|line| line.starts_with("fixtures/"))
+        .count();
+    assert!(total > 1, "{}", all.stdout);
+
+    let run = codec(&["find", "$A", "--in", "fixtures", "--limit", "1"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let headers = run
+        .stdout
+        .lines()
+        .filter(|line| line.starts_with("fixtures/"))
+        .count();
+    assert_eq!(headers, 1, "{}", run.stdout);
+    let lines: Vec<&str> = run.stdout.lines().collect();
+    let truncated = lines[lines.len() - 2];
+    assert_eq!(
+        truncated,
+        format!("!truncated: 1 of {total} matches; raise --limit for the rest")
+    );
+    assert_eq!(
+        lines[lines.len() - 1],
+        "!errors: 1 file(s) with syntax errors; matches there may be incomplete"
+    );
+}
+
+#[test]
+fn find_lang_filter_excludes_other_languages() {
+    let run = codec(&["find", "sum += $X", "--in", "fixtures", "--lang", "java"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "fixtures/Foo.java::Foo.total:17 @331-339\n  sum += x\n"
+    );
+}
+
+#[test]
+fn find_no_matches_is_silent_on_a_clean_tree() {
+    let clean = codec(&["find", "zzz($A)", "--in", "fixtures/point.rs"]);
+    assert_eq!(clean.code, 0, "{}", clean.stderr);
+    assert!(clean.stdout.is_empty(), "{}", clean.stdout);
+}
+
+#[test]
+fn find_no_matches_still_reports_syntax_errors() {
+    // A missed match may be caused by an unparsed file, so an empty result
+    // over a dirty tree carries the warning instead of looking authoritative.
+    let dirty = codec(&["find", "zzz($A)", "--in", "fixtures"]);
+    assert_eq!(dirty.code, 0, "{}", dirty.stderr);
+    assert_eq!(
+        dirty.stdout,
+        "!errors: 1 file(s) with syntax errors; matches there may be incomplete\n"
+    );
+}
+
+#[test]
+fn find_header_can_be_passed_to_show() {
+    let found = codec(&["find", "sum += $X", "--in", "fixtures/Foo.java"]);
+    assert_eq!(found.code, 0, "{}", found.stderr);
+    let header = found.stdout.lines().next().expect("one match");
+    let target = header.split(" @").next().expect("range is separate");
+    let shown = codec(&["show", target]);
+    assert_eq!(shown.code, 0, "{}", shown.stderr);
+    assert!(shown.stdout.contains("sum += x;"), "{}", shown.stdout);
+}
+
+#[test]
+fn find_rejects_unsupported_lang() {
+    let run = codec(&["find", "$A", "--in", "fixtures", "--lang", "go"]);
+    assert_eq!(run.code, 2);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+    assert!(run.stderr.contains("invalid value"), "{}", run.stderr);
+}
+
+#[test]
+fn find_rejects_zero_limit() {
+    let run = codec(&["find", "$A", "--in", "fixtures", "--limit", "0"]);
+    assert_eq!(run.code, 2);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+    assert!(run.stderr.contains("--limit"), "{}", run.stderr);
+}
+
+#[test]
+fn find_pretty_appends_source_hash() {
+    let run = codec(&["--pretty", "find", "use $A;", "--in", "fixtures/point.rs"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let header = run.stdout.lines().next().unwrap_or_default();
+    let (head, hash) = header.rsplit_once(" #").expect("hash suffix");
+    assert_eq!(head, "fixtures/point.rs::-:1 @0-13");
+    assert_eq!(hash.len(), 8, "{header:?}");
+    assert!(hash.bytes().all(|b| b.is_ascii_hexdigit()), "{header:?}");
+}
+
+#[test]
+fn find_marks_files_with_syntax_errors() {
+    let run = codec(&["find", "sum += $X", "--in", "fixtures"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let last = run.stdout.lines().last().unwrap_or_default();
+    assert_eq!(
+        last,
+        "!errors: 1 file(s) with syntax errors; matches there may be incomplete"
+    );
+}
+
+#[test]
+fn find_missing_path_exits_one() {
+    let run = codec(&["find", "$A", "--in", "no/such/dir"]);
+    assert_eq!(run.code, 1);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+    assert!(run.stderr.contains("no such path"), "{}", run.stderr);
+}
+
+#[test]
+fn find_unsupported_file_exits_two() {
+    let run = codec(&["find", "$A", "--in", "Cargo.toml"]);
+    assert_eq!(run.code, 2);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+    assert!(
+        run.stderr.contains("unsupported file type"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn find_rejects_lang_that_contradicts_the_file() {
+    let run = codec(&[
+        "find",
+        "sum += $X",
+        "--in",
+        "fixtures/Foo.java",
+        "--lang",
+        "rust",
+    ]);
+    assert_eq!(run.code, 2);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+    assert!(run.stderr.contains("is java, not rust"), "{}", run.stderr);
+}
+
+#[test]
+fn find_reports_when_no_file_can_be_scanned() {
+    let run = codec(&["find", "$A", "--in", "docs"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.stdout, "!files: 0 supported files under docs\n");
+}
+
+#[test]
+fn find_reports_files_it_could_not_read() {
+    let dir = std::env::temp_dir().join(format!(
+        "codec-find-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    std::fs::write(dir.join("ok.rs"), "fn ok() {}\n").expect("write");
+    std::fs::write(dir.join("latin.rs"), [0xff, 0xfe]).expect("write");
+
+    let run = codec(&[
+        "find",
+        "fn $F($$$A) { $$$B }",
+        "--in",
+        dir.to_str().expect("utf-8 path"),
+    ]);
+
+    std::fs::remove_dir_all(&dir).expect("cleanup");
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.contains("::ok:1 @0-10"), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("!skipped: 1 file(s) could not be read"),
+        "{}",
+        run.stdout
+    );
+}
