@@ -1,4 +1,7 @@
-use std::process::Command;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 const ROOT: &str = env!("CARGO_MANIFEST_DIR");
 
@@ -19,6 +22,152 @@ fn codec(args: &[&str]) -> Run {
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
         stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
     }
+}
+
+/// Same as `codec`, with a transaction piped to stdin.
+fn codec_stdin(args: &[&str], yaml: &str) -> Run {
+    codec_stdin_with(args, yaml, None)
+}
+
+/// Same as `codec_stdin`, with PATH replaced so formatter lookup can fail.
+fn codec_stdin_with(args: &[&str], yaml: &str, path_var: Option<&str>) -> Run {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_codec"));
+    command
+        .args(args)
+        .current_dir(ROOT)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if let Some(path) = path_var {
+        command.env("PATH", path);
+    }
+    let mut child = command.spawn().expect("failed to run codec");
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin piped")
+        .write_all(yaml.as_bytes())
+        .expect("write transaction");
+    let out = child.wait_with_output().expect("codec output");
+    Run {
+        code: out.status.code().expect("killed by signal"),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    }
+}
+
+/// Same as `codec_stdin`, with a chosen working directory.
+fn codec_stdin_cwd(args: &[&str], yaml: &str, cwd: &Path) -> Run {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_codec"))
+        .args(args)
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("failed to run codec");
+    child
+        .stdin
+        .as_mut()
+        .expect("stdin piped")
+        .write_all(yaml.as_bytes())
+        .expect("write transaction");
+    let out = child.wait_with_output().expect("codec output");
+    Run {
+        code: out.status.code().expect("killed by signal"),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    }
+}
+
+/// A unique directory under the system temp dir, removed on drop.
+struct TempDir {
+    path: PathBuf,
+}
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!(
+            "codec-apply-{tag}-{}-{nanos}-{}",
+            std::process::id(),
+            COUNT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).expect("temp dir");
+        Self { path }
+    }
+
+    /// Copy a tracked fixture into the directory and return the copy's path.
+    fn copy(&self, fixture: &str) -> PathBuf {
+        let name = Path::new(fixture).file_name().expect("fixture file name");
+        let target = self.path.join(name);
+        std::fs::copy(Path::new(ROOT).join(fixture), &target).expect("copy fixture");
+        target
+    }
+
+    fn write(&self, name: &str, content: &str) -> PathBuf {
+        self.write_bytes(name, content.as_bytes())
+    }
+
+    fn write_bytes(&self, name: &str, content: &[u8]) -> PathBuf {
+        let target = self.path.join(name);
+        std::fs::write(&target, content).expect("write temp file");
+        target
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
+}
+
+fn read(path: &Path) -> String {
+    std::fs::read_to_string(path).expect("read temp file")
+}
+
+/// The declaration hash `show` prints, used to pin an `apply` target.
+fn symbol_hash(path: &Path, symbol: &str) -> String {
+    let run = codec(&["show", &format!("{}::{symbol}", path.display())]);
+    assert_eq!(run.code, 0, "show failed: {}", run.stderr);
+    header_hash(first_header(&run.stdout)).to_string()
+}
+
+/// One op in the envelope, with a `body` block scalar indented for YAML.
+fn op_yaml(
+    kind: &str,
+    target: &Path,
+    symbol: &str,
+    hash: &str,
+    body: Option<&str>,
+    before: Option<&str>,
+) -> String {
+    let mut out = format!(
+        "  - op: {kind}\n    target: \"{}::{symbol}\"\n    hash: \"{hash}\"\n",
+        target.display()
+    );
+    if let Some(before) = before {
+        out.push_str(&format!("    before: \"{before}\"\n"));
+    }
+    if let Some(body) = body {
+        out.push_str("    body: |\n");
+        for line in body.lines() {
+            out.push_str(&format!("      {line}\n"));
+        }
+    }
+    out
+}
+
+fn transaction(ops: &[String]) -> String {
+    let mut out = String::from("ops:\n");
+    for op in ops {
+        out.push_str(op);
+    }
+    out
 }
 
 /// First line of `show` output, which always carries the handle and hash.
@@ -180,15 +329,9 @@ fn show_sig_keeps_the_full_declaration_hash() {
 fn show_hash_changes_when_the_declaration_changes() {
     let source =
         std::fs::read_to_string(format!("{ROOT}/fixtures/point.rs")).expect("read fixture");
-    let file = std::env::temp_dir().join(format!(
-        "codec-show-hash-{}-{}.rs",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("clock")
-            .as_nanos()
-    ));
-    std::fs::write(&file, &source).expect("write temp copy");
+    // A TempDir removes the copy even when an assertion below fails.
+    let dir = TempDir::new("show-hash");
+    let file = dir.write("point.rs", &source);
     let path = file.to_str().expect("utf-8 path").to_string();
 
     let before = codec(&["show", &format!("{path}::Point.origin")]);
@@ -203,7 +346,6 @@ fn show_hash_changes_when_the_declaration_changes() {
     std::fs::write(&file, &edited).expect("write edited copy");
 
     let after = codec(&["show", &format!("{path}::Point.origin")]);
-    std::fs::remove_file(&file).expect("cleanup");
 
     assert_eq!(before.code, 0, "{}", before.stderr);
     assert_eq!(after.code, 0, "{}", after.stderr);
@@ -646,4 +788,1231 @@ fn find_reports_files_it_could_not_read() {
         "{}",
         run.stdout
     );
+}
+
+#[test]
+fn apply_replace_reindents_a_rust_body() {
+    let dir = TempDir::new("replace-rust");
+    let file = dir.copy("fixtures/point.rs");
+    let original = read(&file);
+    let hash = symbol_hash(&file, "Point.total").to_ascii_uppercase();
+    let body = "\
+pub fn total(xs: &[i32]) -> i32 {
+    let mut sum = 100;
+    sum
+}
+";
+    let yaml = transaction(&[op_yaml(
+        "replace",
+        &file,
+        "Point.total",
+        &hash,
+        Some(body),
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(!run.stdout.contains('\u{1b}'), "agent output must be plain");
+    let applied = run.stdout.lines().next().expect("applied line");
+    assert!(
+        applied.starts_with(&format!("applied {}", file.display())),
+        "{applied:?}"
+    );
+    let file_hash = applied.rsplit_once(" @").expect("hash suffix").1;
+    assert_eq!(file_hash.len(), 8, "{applied:?}");
+    assert!(file_hash.bytes().all(|b| b.is_ascii_hexdigit()));
+
+    let expected = original.replacen(
+        "    pub fn total(xs: &[i32]) -> i32 {\n        let mut sum = 0;\n        for x in xs {\n            sum += x;\n        }\n        sum\n    }\n",
+        "    pub fn total(xs: &[i32]) -> i32 {\n        let mut sum = 100;\n        sum\n    }\n",
+        1,
+    );
+    assert_eq!(read(&file), expected);
+}
+
+#[test]
+fn apply_replace_handles_a_java_method() {
+    let dir = TempDir::new("replace-java");
+    let file = dir.copy("fixtures/Foo.java");
+    let original = read(&file);
+    let hash = symbol_hash(&file, "Foo.total:14");
+    let body = "\
+public int total(List<Integer> items) {
+    int sum = 0;
+    for (var x : items) {
+        sum += x;
+    }
+    return sum + 1;
+}
+";
+    let yaml = transaction(&[op_yaml(
+        "replace",
+        &file,
+        "Foo.total:14",
+        &hash,
+        Some(body),
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let expected = original.replacen(
+        "    public int total(List<Integer> items) {\n        int sum = 0;\n        for (var x : items) {\n            sum += x;\n        }\n        return sum;\n    }\n",
+        "    public int total(List<Integer> items) {\n        int sum = 0;\n        for (var x : items) {\n            sum += x;\n        }\n        return sum + 1;\n    }\n",
+        1,
+    );
+    assert_eq!(read(&file), expected);
+}
+
+#[test]
+fn apply_delete_removes_the_whole_line() {
+    let dir = TempDir::new("delete");
+    let file = dir.write("two.rs", "fn keep() {}\nfn gone() {}\n");
+    let hash = symbol_hash(&file, "gone");
+    let yaml = transaction(&[op_yaml("delete", &file, "gone", &hash, None, None)]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(read(&file), "fn keep() {}\n");
+}
+
+#[test]
+fn apply_insert_before_and_after_place_methods_around_the_target() {
+    let dir = TempDir::new("insert-around");
+    let file = dir.copy("fixtures/point.rs");
+    let original = read(&file);
+    let hash = symbol_hash(&file, "Point.total");
+    let yaml = transaction(&[
+        op_yaml(
+            "insert_before",
+            &file,
+            "Point.total",
+            &hash,
+            Some("fn before() {}\n"),
+            None,
+        ),
+        op_yaml(
+            "insert_after",
+            &file,
+            "Point.total",
+            &hash,
+            Some("fn after() {}\n"),
+            None,
+        ),
+    ]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let expected = original
+        .replacen(
+            "    pub fn total(xs: &[i32]) -> i32 {\n",
+            "    fn before() {}\n    pub fn total(xs: &[i32]) -> i32 {\n",
+            1,
+        )
+        .replacen(
+            "        sum\n    }\n",
+            "        sum\n    }\n    fn after() {}\n",
+            1,
+        );
+    assert_eq!(read(&file), expected);
+}
+
+#[test]
+fn apply_append_child_inserts_before_the_closing_brace() {
+    let dir = TempDir::new("append-child");
+    let file = dir.copy("fixtures/point.rs");
+    let original = read(&file);
+    let hash = symbol_hash(&file, "Point:10");
+    let yaml = transaction(&[op_yaml(
+        "append_child",
+        &file,
+        "Point:10",
+        &hash,
+        Some("fn extra() -> i32 { 42 }\n"),
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let expected = original.replacen(
+        "        sum\n    }\n}\n",
+        "        sum\n    }\n    fn extra() -> i32 { 42 }\n}\n",
+        1,
+    );
+    assert_eq!(read(&file), expected);
+}
+
+#[test]
+fn apply_insert_child_places_a_method_before_the_named_sibling() {
+    let dir = TempDir::new("insert-child");
+    let file = dir.copy("fixtures/point.rs");
+    let original = read(&file);
+    let hash = symbol_hash(&file, "Point:10");
+    let yaml = transaction(&[op_yaml(
+        "insert_child",
+        &file,
+        "Point:10",
+        &hash,
+        Some("fn added() -> i32 { 7 }\n"),
+        Some("Point.total"),
+    )]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let expected = original.replacen(
+        "    pub fn total(xs: &[i32]) -> i32 {\n",
+        "    fn added() -> i32 { 7 }\n    pub fn total(xs: &[i32]) -> i32 {\n",
+        1,
+    );
+    assert_eq!(read(&file), expected);
+}
+
+#[test]
+fn apply_dry_run_prints_a_diff_and_writes_nothing() {
+    let dir = TempDir::new("dry-run");
+    let file = dir.copy("fixtures/point.rs");
+    let original = read(&file);
+    let hash = symbol_hash(&file, "Point.total");
+    let body = "pub fn total(xs: &[i32]) -> i32 {\n    let mut sum = 7;\n    sum\n}\n";
+    let yaml = transaction(&[op_yaml(
+        "replace",
+        &file,
+        "Point.total",
+        &hash,
+        Some(body),
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-", "--dry-run", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.stdout
+            .contains(&format!("--- {}\n+++ {}\n", file.display(), file.display())),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stdout.contains("@@ "), "{}", run.stdout);
+    assert!(
+        run.stdout
+            .ends_with("!dry-run: 1 op(s), 1 file(s); nothing written\n"),
+        "{}",
+        run.stdout
+    );
+    assert!(!run.stdout.contains("applied "), "{}", run.stdout);
+    assert_eq!(read(&file), original);
+}
+
+#[test]
+fn apply_stale_hash_exits_five_and_reports_both_hashes() {
+    let dir = TempDir::new("stale");
+    let file = dir.copy("fixtures/point.rs");
+    let original = read(&file);
+    let current = symbol_hash(&file, "Point.total");
+    let yaml = transaction(&[op_yaml(
+        "replace",
+        &file,
+        "Point.total",
+        "00000000",
+        Some("fn total() {}\n"),
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 5);
+    assert!(run.stderr.contains("expected 00000000"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains(&format!("current  {current}")),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains("nothing was written"), "{}", run.stderr);
+    assert_eq!(read(&file), original);
+}
+
+#[test]
+fn apply_missing_symbol_with_hash_exits_five() {
+    let dir = TempDir::new("missing");
+    let file = dir.copy("fixtures/point.rs");
+    let original = read(&file);
+    let yaml = transaction(&[op_yaml(
+        "replace",
+        &file,
+        "Point.nope",
+        "00000000",
+        Some("fn nope() {}\n"),
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 5);
+    assert!(
+        run.stderr.contains("cannot be re-resolved"),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains("available:"), "{}", run.stderr);
+    assert!(run.stderr.contains("Point.total"), "{}", run.stderr);
+    assert!(run.stderr.contains("nothing was written"), "{}", run.stderr);
+    assert_eq!(read(&file), original);
+}
+
+#[test]
+fn apply_invalid_body_exits_four_without_writing() {
+    let dir = TempDir::new("invalid-body");
+    let file = dir.copy("fixtures/point.rs");
+    let original = read(&file);
+    let hash = symbol_hash(&file, "Point.total");
+    let yaml = transaction(&[op_yaml(
+        "replace",
+        &file,
+        "Point.total",
+        &hash,
+        Some("pub fn total(xs: &[i32]) -> i32 {\n"),
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 4, "{}", run.stderr);
+    assert!(run.stderr.contains("re-parse"), "{}", run.stderr);
+    assert!(run.stderr.contains("nothing was written"), "{}", run.stderr);
+    assert_eq!(read(&file), original);
+}
+
+#[test]
+fn apply_multi_file_transaction_is_all_or_nothing() {
+    let dir = TempDir::new("multi-file");
+    let rust = dir.copy("fixtures/point.rs");
+    let java = dir.copy("fixtures/Foo.java");
+    let rust_original = read(&rust);
+    let java_original = read(&java);
+
+    let yaml = transaction(&[
+        op_yaml(
+            "replace",
+            &rust,
+            "Point.total",
+            &symbol_hash(&rust, "Point.total"),
+            Some("pub fn total(xs: &[i32]) -> i32 {\n    let mut sum = 1;\n    sum\n}\n"),
+            None,
+        ),
+        op_yaml(
+            "replace",
+            &java,
+            "Foo.total:14",
+            &symbol_hash(&java, "Foo.total:14"),
+            Some("public int total(List<Integer> items) {\n"),
+            None,
+        ),
+    ]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 4, "{}", run.stderr);
+    assert!(run.stderr.contains("Foo.java"), "{}", run.stderr);
+    assert_eq!(read(&rust), rust_original);
+    assert_eq!(read(&java), java_original);
+}
+
+#[test]
+fn apply_malformed_yaml_exits_two() {
+    let dir = TempDir::new("bad-yaml");
+    let file = dir.copy("fixtures/point.rs");
+    let original = read(&file);
+
+    let run = codec_stdin(
+        &["apply", "-", "--no-fmt"],
+        "ops:\n  - op: replace\n    target: [\n",
+    );
+
+    assert_eq!(run.code, 2);
+    assert!(
+        run.stderr.contains("invalid transaction YAML"),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(read(&file), original);
+}
+
+#[test]
+fn apply_overlapping_edits_exit_two() {
+    let dir = TempDir::new("overlap");
+    let file = dir.copy("fixtures/point.rs");
+    let original = read(&file);
+    let yaml = transaction(&[
+        op_yaml(
+            "replace",
+            &file,
+            "Point:10",
+            &symbol_hash(&file, "Point:10"),
+            Some("impl Point {}\n"),
+            None,
+        ),
+        op_yaml(
+            "replace",
+            &file,
+            "Point.origin",
+            &symbol_hash(&file, "Point.origin"),
+            Some("pub fn origin() -> Self { Self { x: 1.0, y: 0.0 } }\n"),
+            None,
+        ),
+    ]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(run.stderr.contains("overlapping"), "{}", run.stderr);
+    assert!(run.stderr.contains("nothing was written"), "{}", run.stderr);
+    assert_eq!(read(&file), original);
+}
+
+#[test]
+fn apply_rejects_a_java_multi_declarator_field() {
+    let dir = TempDir::new("multi-declarator");
+    let file = dir.copy("fixtures/Foo.java");
+    let original = read(&file);
+    let yaml = transaction(&[op_yaml(
+        "replace",
+        &file,
+        "Foo.name",
+        &symbol_hash(&file, "Foo.name"),
+        Some("private String name;\n"),
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(run.stderr.contains("shares its line"), "{}", run.stderr);
+    assert!(run.stderr.contains("as a whole"), "{}", run.stderr);
+    assert_eq!(read(&file), original);
+}
+
+#[test]
+fn apply_dirty_target_exits_three() {
+    let dir = TempDir::new("dirty");
+    let file = dir.copy("fixtures/broken.rs");
+    let original = read(&file);
+    let yaml = transaction(&[op_yaml("delete", &file, "good", "00000000", None, None)]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 3, "{}", run.stderr);
+    assert!(run.stderr.contains("syntax error"), "{}", run.stderr);
+    assert!(run.stderr.contains("nothing was written"), "{}", run.stderr);
+    assert_eq!(read(&file), original);
+}
+
+#[test]
+fn apply_formats_with_rustfmt_by_default() {
+    let dir = TempDir::new("rustfmt");
+    let file = dir.copy("fixtures/point.rs");
+    let hash = symbol_hash(&file, "Point.total");
+    let body = "\
+pub fn total(xs: &[i32]) -> i32 {
+let mut sum=0;
+for x in xs { sum+=x; }
+sum
+}
+";
+    let yaml = transaction(&[op_yaml(
+        "replace",
+        &file,
+        "Point.total",
+        &hash,
+        Some(body),
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.starts_with("applied "), "{}", run.stdout);
+
+    let check = Command::new("rustfmt")
+        .args(["--edition", "2024", "--check"])
+        .arg(&file)
+        .output()
+        .expect("run rustfmt --check");
+    assert!(
+        check.status.success(),
+        "rustfmt would still change the file: {}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+}
+
+#[test]
+fn apply_rejects_incomplete_ops() {
+    let dir = TempDir::new("incomplete");
+    let file = dir.copy("fixtures/point.rs");
+    let original = read(&file);
+    let hash = symbol_hash(&file, "Point.total");
+
+    let missing_hash = format!(
+        "ops:\n  - op: replace\n    target: \"{}::Point.total\"\n    body: |\n      fn total() {{}}\n",
+        file.display()
+    );
+    let unknown_op = format!(
+        "ops:\n  - op: move\n    target: \"{}::Point.total\"\n    hash: \"{hash}\"\n    body: |\n      fn total() {{}}\n",
+        file.display()
+    );
+    let body_on_delete = format!(
+        "ops:\n  - op: delete\n    target: \"{}::Point.total\"\n    hash: \"{hash}\"\n    body: |\n      fn total() {{}}\n",
+        file.display()
+    );
+    let unknown_field = format!(
+        "ops:\n  - op: replace\n    target: \"{}::Point.total\"\n    hash: \"{hash}\"\n    note: extra\n    body: |\n      fn total() {{}}\n",
+        file.display()
+    );
+
+    for yaml in [missing_hash, unknown_op, body_on_delete, unknown_field] {
+        let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+        assert_eq!(run.code, 2, "{}", run.stderr);
+        assert_eq!(read(&file), original);
+    }
+}
+
+#[test]
+fn apply_accepts_hash_spellings() {
+    let dir = TempDir::new("hash-spellings");
+    let file = dir.copy("fixtures/point.rs");
+    let original = read(&file);
+
+    for hash in ["\"#12345678\"", "12345678"] {
+        let yaml = format!(
+            "ops:\n  - op: replace\n    target: \"{}::Point.total\"\n    hash: {hash}\n    body: |\n      fn total() {{}}\n",
+            file.display()
+        );
+        let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+        assert_eq!(run.code, 5, "hash {hash}: {}", run.stderr);
+        assert!(
+            run.stderr.contains("expected 12345678"),
+            "hash {hash}: {}",
+            run.stderr
+        );
+        assert_eq!(read(&file), original);
+    }
+}
+
+#[test]
+fn apply_missing_java_formatter_exits_two_without_writing() {
+    let dir = TempDir::new("no-clang-format");
+    let file = dir.copy("fixtures/Foo.java");
+    let original = read(&file);
+    let hash = symbol_hash(&file, "Foo.total:14");
+    let body = "\
+public int total(List<Integer> items) {
+return 42;
+}
+";
+    let yaml = transaction(&[op_yaml(
+        "replace",
+        &file,
+        "Foo.total:14",
+        &hash,
+        Some(body),
+        None,
+    )]);
+
+    // An empty PATH makes the formatter lookup fail without affecting codec.
+    let run = codec_stdin_with(&["apply", "-"], &yaml, Some("/nonexistent"));
+
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(run.stderr.contains("clang-format"), "{}", run.stderr);
+    assert!(run.stderr.contains("--no-fmt"), "{}", run.stderr);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+    assert_eq!(read(&file), original);
+}
+
+#[test]
+fn apply_formats_java_when_clang_format_is_available() {
+    if Command::new("clang-format")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        return; // The missing-tool path is covered by the previous test.
+    }
+    let dir = TempDir::new("clang-format");
+    let file = dir.copy("fixtures/Foo.java");
+    let hash = symbol_hash(&file, "Foo.total:14");
+    let body = "\
+public int total(List<Integer> items) {
+return 42;
+}
+";
+    let yaml = transaction(&[op_yaml(
+        "replace",
+        &file,
+        "Foo.total:14",
+        &hash,
+        Some(body),
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        read(&file).contains("        return 42;"),
+        "{}",
+        read(&file)
+    );
+}
+
+#[test]
+fn apply_replaces_a_single_java_field() {
+    let dir = TempDir::new("single-field");
+    let file = dir.copy("fixtures/Foo.java");
+    let original = read(&file);
+    let hash = symbol_hash(&file, "Foo.count");
+    let yaml = transaction(&[op_yaml(
+        "replace",
+        &file,
+        "Foo.count",
+        &hash,
+        Some("private int count = 1;\n"),
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let expected = original.replacen(
+        "    private int count;\n",
+        "    private int count = 1;\n",
+        1,
+    );
+    assert_ne!(expected, original, "fixture field changed shape");
+    assert_eq!(read(&file), expected);
+}
+
+#[test]
+fn apply_merges_two_spellings_of_one_file() {
+    let dir = TempDir::new("spellings");
+    let file = dir.write("dup.rs", "fn a() {}\nfn b() {}\n");
+    let other = dir.path.join("./dup.rs");
+    assert_ne!(
+        file.display().to_string(),
+        other.display().to_string(),
+        "the two spellings must differ on the command line"
+    );
+    let yaml = transaction(&[
+        op_yaml(
+            "replace",
+            &file,
+            "a",
+            &symbol_hash(&file, "a"),
+            Some("fn a() { let x = 1; }\n"),
+            None,
+        ),
+        op_yaml(
+            "replace",
+            &other,
+            "b",
+            &symbol_hash(&other, "b"),
+            Some("fn b() { let y = 2; }\n"),
+            None,
+        ),
+    ]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(
+        read(&file),
+        "fn a() { let x = 1; }\nfn b() { let y = 2; }\n"
+    );
+    let applied: Vec<&str> = run
+        .stdout
+        .lines()
+        .filter(|line| line.starts_with("applied "))
+        .collect();
+    assert_eq!(applied.len(), 1, "{}", run.stdout);
+    assert!(
+        applied[0].starts_with(&format!("applied {} @", file.display())),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn apply_unresolvable_path_exits_one() {
+    let dir = TempDir::new("unresolvable");
+    let missing = dir.path.join("missing.rs");
+    let yaml = transaction(&[op_yaml(
+        "replace",
+        &missing,
+        "a",
+        "00000000",
+        Some("fn a() {}\n"),
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    assert!(run.stderr.contains("cannot resolve"), "{}", run.stderr);
+    assert!(run.stderr.contains("nothing was written"), "{}", run.stderr);
+}
+
+#[test]
+fn apply_keeps_a_multiline_rust_raw_string_verbatim() {
+    let dir = TempDir::new("raw-string");
+    let file = dir.write(
+        "raw.rs",
+        "struct S;\n\nimpl S {\n    fn text() -> &'static str {\n        \"old\"\n    }\n}\n",
+    );
+    let hash = symbol_hash(&file, "S.text");
+    let body = "fn text() -> &'static str {\n    let s = r#\"line one\nline two\"#;\n    s\n}\n";
+    let yaml = transaction(&[op_yaml("replace", &file, "S.text", &hash, Some(body), None)]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let written = read(&file);
+    assert!(
+        written.contains("let s = r#\"line one\nline two\"#;"),
+        "the literal gained indentation:\n{written}"
+    );
+    // The re-parse inside apply covers syntax; show confirms the handle resolves.
+    let shown = codec(&["show", &format!("{}::S.text", file.display())]);
+    assert_eq!(shown.code, 0, "{}", shown.stderr);
+}
+
+#[test]
+fn apply_keeps_a_java_text_block_verbatim() {
+    let dir = TempDir::new("text-block");
+    let file = dir.write(
+        "Block.java",
+        "class Block {\n    static String text() {\n        return \"old\";\n    }\n}\n",
+    );
+    let hash = symbol_hash(&file, "Block.text");
+    let body = "static String text() {\n    return \"\"\"\n  text\n\"\"\";\n}\n";
+    let yaml = transaction(&[op_yaml(
+        "replace",
+        &file,
+        "Block.text",
+        &hash,
+        Some(body),
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let written = read(&file);
+    assert!(
+        written.contains("return \"\"\"\n  text\n\"\"\";"),
+        "the text block's inner line changed:\n{written}"
+    );
+    let shown = codec(&["show", &format!("{}::Block.text", file.display())]);
+    assert_eq!(shown.code, 0, "{}", shown.stderr);
+}
+
+#[test]
+fn apply_uses_the_project_rustfmt_config() {
+    let dir = TempDir::new("rustfmt-config");
+    dir.write("rustfmt.toml", "max_width = 40\n");
+    let file = dir.write("long.rs", "fn target() -> i32 {\n    0\n}\n");
+    let hash = symbol_hash(&file, "target");
+    let body = "fn target(first_argument: i32, second_argument: i32, third_argument: i32) -> i32 {\n    first_argument + second_argument + third_argument\n}\n";
+    let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
+
+    let run = codec_stdin(&["apply", "-"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let written = read(&file);
+    assert!(
+        written.contains("fn target(\n    first_argument: i32,"),
+        "rustfmt.toml beside the file was ignored:\n{written}"
+    );
+    assert!(
+        written.lines().all(|line| line.chars().count() <= 40),
+        "a line exceeds max_width = 40:\n{written}"
+    );
+    let check = Command::new("rustfmt")
+        .args(["--edition", "2024", "--check"])
+        .arg(&file)
+        .output()
+        .expect("run rustfmt --check");
+    assert!(
+        check.status.success(),
+        "rustfmt would still change the file: {}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn apply_writes_through_a_symlink() {
+    use std::os::unix::fs::symlink;
+
+    let dir = TempDir::new("symlink");
+    let real = dir.write("sym.rs", "fn a() {}\n");
+    let link = dir.path.join("link.rs");
+    symlink(&real, &link).expect("create symlink");
+    let hash = symbol_hash(&link, "a");
+    let yaml = transaction(&[op_yaml(
+        "replace",
+        &link,
+        "a",
+        &hash,
+        Some("fn a() { let x = 1; }\n"),
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(read(&real), "fn a() { let x = 1; }\n");
+    let metadata = std::fs::symlink_metadata(&link).expect("link metadata");
+    assert!(
+        metadata.file_type().is_symlink(),
+        "the symlink was replaced by a regular file"
+    );
+    assert!(
+        run.stdout
+            .contains(&format!("applied {} @", link.display())),
+        "{}",
+        run.stdout
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn apply_write_failure_exits_six() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new("write-failure");
+    let file = dir.write("one.rs", "fn a() {}\n");
+    let original = read(&file);
+    let hash = symbol_hash(&file, "a");
+    let yaml = transaction(&[op_yaml(
+        "replace",
+        &file,
+        "a",
+        &hash,
+        Some("fn a() { let x = 1; }\n"),
+        None,
+    )]);
+
+    std::fs::set_permissions(&dir.path, std::fs::Permissions::from_mode(0o555)).expect("chmod");
+    if std::fs::write(dir.path.join("probe"), b"").is_ok() {
+        // This user bypasses directory permissions (root); nothing to test.
+        let _ = std::fs::remove_file(dir.path.join("probe"));
+        std::fs::set_permissions(&dir.path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        return;
+    }
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    std::fs::set_permissions(&dir.path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    assert_eq!(run.code, 6, "{}", run.stderr);
+    assert!(run.stderr.contains("cannot write"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("no file was left modified"),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(read(&file), original);
+}
+
+#[cfg(unix)]
+#[test]
+fn apply_rollback_restores_the_first_file() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new("rollback");
+    let first_dir = dir.path.join("a");
+    let second_dir = dir.path.join("b");
+    std::fs::create_dir_all(&first_dir).expect("first dir");
+    std::fs::create_dir_all(&second_dir).expect("second dir");
+    let first = first_dir.join("one.rs");
+    let second = second_dir.join("two.rs");
+    std::fs::write(&first, "fn a() {}\n").expect("write first");
+    std::fs::write(&second, "fn b() {}\n").expect("write second");
+    let yaml = transaction(&[
+        op_yaml(
+            "replace",
+            &first,
+            "a",
+            &symbol_hash(&first, "a"),
+            Some("fn a() { let x = 1; }\n"),
+            None,
+        ),
+        op_yaml(
+            "replace",
+            &second,
+            "b",
+            &symbol_hash(&second, "b"),
+            Some("fn b() { let y = 2; }\n"),
+            None,
+        ),
+    ]);
+
+    std::fs::set_permissions(&second_dir, std::fs::Permissions::from_mode(0o555)).expect("chmod");
+    if std::fs::write(second_dir.join("probe"), b"").is_ok() {
+        // This user bypasses directory permissions (root); nothing to test.
+        let _ = std::fs::remove_file(second_dir.join("probe"));
+        std::fs::set_permissions(&second_dir, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod");
+        return;
+    }
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    std::fs::set_permissions(&second_dir, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    assert_eq!(run.code, 6, "{}", run.stderr);
+    assert!(
+        run.stderr
+            .contains("restored 1 file(s); no file was left modified"),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(read(&first), "fn a() {}\n");
+    assert_eq!(read(&second), "fn b() {}\n");
+}
+
+#[test]
+fn apply_reports_each_changed_file() {
+    let dir = TempDir::new("two-files");
+    let rust = dir.copy("fixtures/point.rs");
+    let java = dir.copy("fixtures/Foo.java");
+    let yaml = transaction(&[
+        op_yaml(
+            "replace",
+            &rust,
+            "Point.total",
+            &symbol_hash(&rust, "Point.total"),
+            Some("pub fn total(xs: &[i32]) -> i32 {\n    1\n}\n"),
+            None,
+        ),
+        op_yaml(
+            "replace",
+            &java,
+            "Foo.total:14",
+            &symbol_hash(&java, "Foo.total:14"),
+            Some("public int total(List<Integer> items) {\n    return 1;\n}\n"),
+            None,
+        ),
+    ]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let applied: Vec<&str> = run.stdout.lines().collect();
+    assert_eq!(applied.len(), 2, "{}", run.stdout);
+    assert!(
+        applied
+            .iter()
+            .any(|line| line.starts_with(&format!("applied {} @", rust.display()))),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        applied
+            .iter()
+            .any(|line| line.starts_with(&format!("applied {} @", java.display()))),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn apply_insert_after_the_last_line_without_a_newline() {
+    let dir = TempDir::new("insert-after-eof");
+    let file = dir.write("eof.rs", "fn first() {}\nfn last() {}");
+    let yaml = transaction(&[op_yaml(
+        "insert_after",
+        &file,
+        "last",
+        &symbol_hash(&file, "last"),
+        Some("fn appended() {}\n"),
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(
+        read(&file),
+        "fn first() {}\nfn last() {}\nfn appended() {}\n"
+    );
+}
+
+#[test]
+fn apply_delete_removes_the_last_line_without_a_newline() {
+    let dir = TempDir::new("delete-eof");
+    let file = dir.write("eof.rs", "fn keep() {}\nfn gone() {}");
+    let yaml = transaction(&[op_yaml(
+        "delete",
+        &file,
+        "gone",
+        &symbol_hash(&file, "gone"),
+        None,
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(read(&file), "fn keep() {}\n");
+}
+
+#[test]
+fn apply_append_child_to_an_empty_impl() {
+    let dir = TempDir::new("append-empty");
+    let file = dir.write("empty.rs", "struct Point;\n\nimpl Point {}\n");
+    let yaml = transaction(&[op_yaml(
+        "append_child",
+        &file,
+        "Point:3",
+        &symbol_hash(&file, "Point:3"),
+        Some("fn extra() -> i32 { 42 }\n"),
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(
+        read(&file),
+        "struct Point;\n\nimpl Point {\n    fn extra() -> i32 { 42 }\n}\n"
+    );
+}
+
+#[test]
+fn apply_keeps_crlf_line_endings() {
+    let dir = TempDir::new("crlf");
+    let file = dir.write_bytes("crlf.rs", b"fn a() {}\r\nfn b() {}\r\n");
+    let yaml = transaction(&[
+        op_yaml(
+            "replace",
+            &file,
+            "a",
+            &symbol_hash(&file, "a"),
+            Some("fn a() {\n    let x = 1;\n}\n"),
+            None,
+        ),
+        op_yaml(
+            "insert_after",
+            &file,
+            "b",
+            &symbol_hash(&file, "b"),
+            Some("fn c() {}\n"),
+            None,
+        ),
+    ]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let bytes = std::fs::read(&file).expect("read crlf file");
+    for (index, byte) in bytes.iter().enumerate() {
+        if *byte == b'\n' {
+            assert!(
+                index > 0 && bytes[index - 1] == b'\r',
+                "bare LF at byte {index}"
+            );
+        }
+    }
+    assert_eq!(
+        read(&file),
+        "fn a() {\r\n    let x = 1;\r\n}\r\nfn b() {}\r\nfn c() {}\r\n"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn apply_preserves_file_permissions() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = TempDir::new("permissions");
+    let file = dir.write("mode.rs", "fn a() {}\n");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o640)).expect("chmod");
+    let yaml = transaction(&[op_yaml(
+        "replace",
+        &file,
+        "a",
+        &symbol_hash(&file, "a"),
+        Some("fn a() { let x = 1; }\n"),
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let mode = std::fs::metadata(&file)
+        .expect("metadata")
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o640);
+}
+
+#[test]
+fn apply_reads_the_edition_from_the_nearest_cargo_toml() {
+    let dir = TempDir::new("cargo-edition");
+    dir.write(
+        "Cargo.toml",
+        "[package]\nname = \"fixture\"\nedition = \"2015\"\n",
+    );
+    let file = dir.write("async.rs", "async fn target() {}\n");
+    let hash = symbol_hash(&file, "target");
+    let body = "async fn target() {\n    let _ = 1;\n}\n";
+    let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
+
+    // The fallback edition 2024 accepts this file; the project says 2015, so
+    // rustfmt rejects `async fn` and nothing is written.
+    let run = codec_stdin(&["apply", "-"], &yaml);
+
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(run.stderr.contains("rustfmt failed"), "{}", run.stderr);
+    assert_eq!(read(&file), "async fn target() {}\n");
+}
+
+#[test]
+fn apply_rustfmt_ignores_the_callers_config() {
+    let caller = TempDir::new("caller-config");
+    caller.write("rustfmt.toml", "max_width = 40\n");
+    let target = TempDir::new("target-no-config");
+    let file = target.write("long.rs", "fn target() -> i32 {\n    0\n}\n");
+    let hash = symbol_hash(&file, "target");
+    let signature = "fn target(first_argument: i32, second_argument: i32) -> i32 {";
+    let body = format!("{signature}\n    first_argument + second_argument\n}}\n");
+    let yaml = transaction(&[op_yaml(
+        "replace",
+        &file,
+        "target",
+        &hash,
+        Some(&body),
+        None,
+    )]);
+
+    let run = codec_stdin_cwd(&["apply", "-"], &yaml, &caller.path);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let written = read(&file);
+    assert!(
+        written.contains(signature),
+        "the caller's rustfmt.toml leaked into the target:\n{written}"
+    );
+}
+
+#[test]
+fn apply_normalizes_a_crlf_body_in_an_lf_file() {
+    let dir = TempDir::new("crlf-body");
+    let file = dir.write("lf.rs", "fn a() {}\nfn b() {}\n");
+    let hash = symbol_hash(&file, "a");
+    let yaml = format!(
+        "ops:\n  - op: replace\n    target: \"{}::a\"\n    hash: \"{hash}\"\n    body: \"fn a() {{\\r\\n    let x = 1;\\r\\n}}\\r\\n\"\n",
+        file.display()
+    );
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let written = read(&file);
+    assert!(!written.contains('\r'), "mixed endings:\n{written:?}");
+    assert_eq!(written, "fn a() {\n    let x = 1;\n}\nfn b() {}\n");
+}
+
+#[test]
+fn apply_formats_a_multiline_rust_literal_without_changing_it() {
+    let dir = TempDir::new("raw-string-formatted");
+    let file = dir.write(
+        "raw.rs",
+        "struct S;\n\nimpl S {\n    fn text() -> &'static str {\n        \"old\"\n    }\n}\n",
+    );
+    let hash = symbol_hash(&file, "S.text");
+    let body = "fn text() -> &'static str {\n    let s = r#\"line one\nline two\"#;\n    s\n}\n";
+    let yaml = transaction(&[op_yaml("replace", &file, "S.text", &hash, Some(body), None)]);
+
+    let run = codec_stdin(&["apply", "-"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let written = read(&file);
+    assert!(
+        written.contains("let s = r#\"line one\nline two\"#;"),
+        "the literal changed during formatting:\n{written}"
+    );
+    let check = Command::new("rustfmt")
+        .args(["--edition", "2024", "--check"])
+        .arg(&file)
+        .output()
+        .expect("run rustfmt --check");
+    assert!(
+        check.status.success(),
+        "rustfmt would still change the file: {}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+}
+
+#[test]
+fn apply_formats_a_java_text_block_without_changing_it() {
+    if Command::new("clang-format")
+        .arg("--version")
+        .output()
+        .is_err()
+    {
+        return;
+    }
+    let dir = TempDir::new("text-block-formatted");
+    let file = dir.write(
+        "Block.java",
+        "class Block {\n    static String text() {\n        return \"old\";\n    }\n}\n",
+    );
+    let hash = symbol_hash(&file, "Block.text");
+    let body = "static String text() {\n    return \"\"\"\n  text\n\"\"\";\n}\n";
+    let yaml = transaction(&[op_yaml(
+        "replace",
+        &file,
+        "Block.text",
+        &hash,
+        Some(body),
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let written = read(&file);
+    assert!(
+        written.contains("\"\"\"\n  text\n\"\"\""),
+        "the text block changed during formatting:\n{written}"
+    );
+}
+
+#[test]
+fn apply_replacing_with_the_shown_body_is_idempotent() {
+    let dir = TempDir::new("idempotent");
+    let file = dir.copy("fixtures/point.rs");
+    let original = read(&file);
+    let shown = codec(&["show", &format!("{}::Point.total", file.display())]);
+    assert_eq!(shown.code, 0, "{}", shown.stderr);
+    let body: Vec<&str> = shown.stdout.lines().skip(1).collect();
+    assert!(!body.is_empty(), "show printed no body");
+    let body = format!("{}\n", body.join("\n"));
+    let yaml = transaction(&[op_yaml(
+        "replace",
+        &file,
+        "Point.total",
+        &symbol_hash(&file, "Point.total"),
+        Some(&body),
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(read(&file), original, "a copied body changed indentation");
 }

@@ -4,6 +4,12 @@ use std::fmt;
 pub const NOT_FOUND: i32 = 1;
 pub const USAGE: i32 = 2;
 pub const PARSE: i32 = 3;
+/// The edited text does not parse: the transaction was not applied.
+pub const INVALID: i32 = 4;
+/// A stale hash or a target that cannot be re-resolved.
+pub const CONFLICT: i32 = 5;
+/// Cannot write the result.
+pub const IO: i32 = 6;
 
 #[derive(Debug)]
 pub struct Failure {

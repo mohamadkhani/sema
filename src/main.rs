@@ -1,3 +1,4 @@
+mod apply;
 mod fail;
 mod find;
 mod handle;
@@ -102,6 +103,19 @@ enum Cmd {
         #[arg(long, value_name = "N")]
         limit: Option<usize>,
     },
+
+    /// Apply a YAML transaction of structural edits as one atomic change.
+    Apply {
+        /// Transaction file; `-` reads stdin.
+        #[arg(default_value = "-")]
+        path: PathBuf,
+        /// Print a unified diff and write nothing.
+        #[arg(long)]
+        dry_run: bool,
+        /// Skip the language formatter.
+        #[arg(long)]
+        no_fmt: bool,
+    },
 }
 
 fn main() -> ExitCode {
@@ -137,6 +151,11 @@ fn main() -> ExitCode {
             lang,
             limit,
         } => find::run(&pattern, &in_path, lang, limit, cli.pretty),
+        Cmd::Apply {
+            path,
+            dry_run,
+            no_fmt,
+        } => apply::run(&path, dry_run, no_fmt),
     };
 
     match result {

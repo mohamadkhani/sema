@@ -41,7 +41,7 @@ pub fn run(
                 "  {}::{}{:<6}  {}\n",
                 path.display(),
                 entry.sym,
-                line_suffix(entry),
+                entry.line_suffix(),
                 entry.display
             ));
         }
@@ -108,14 +108,6 @@ pub fn run(
 
     print!("{out}");
     Ok(())
-}
-
-fn line_suffix(entry: &Entry) -> String {
-    if entry.start_line == entry.end_line {
-        format!(":{}", entry.start_line)
-    } else {
-        format!(":{}-{}", entry.start_line, entry.end_line)
-    }
 }
 
 fn entry_range(start_line: usize, text: &str) -> String {
