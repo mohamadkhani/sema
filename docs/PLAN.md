@@ -1,6 +1,6 @@
 # codec — project plan
 
-Status as of 2026-11-17, after M2 (commit `36fb436`).
+Status as of 2026-11-17, after M3 (commits `774d91a`, `67d7f59`).
 Repository: `the working copy` (Rust). `origin` is the upstream
 repository; `main` is the only long-lived branch.
 
@@ -48,8 +48,15 @@ codec tree [PATH] [--depth N] [--kind k1,k2]
 codec show <file>::<symbol>[:LINE] [--sig] [--context N]
 codec show --in <file> <symbol> [--sig] [--context N]
 codec find '<pattern>' [--in PATH] [--lang java|rust] [--limit N]
-codec apply [FILE] [--dry-run] [--no-fmt]
+codec apply [FILE] [--dry-run] [--verify] [--no-fmt]
+codec check [--parse-only] <path...>
 ```
+
+Checks and formatters come from `.codec.toml`, discovered upward from the
+target file or the first requested path. Both commands are optional; a missing
+command or tool is a usage error. This repository's file configures Rust
+`check = "cargo check --quiet --message-format=json"` and a rustfmt `format`
+command.
 
 Handle grammar:
 
@@ -75,6 +82,7 @@ Exit codes, which agents branch on:
 | 4 | the edited text does not parse; nothing was written |
 | 5 | stale hash, or a target that changed or cannot be resolved |
 | 6 | cannot write the result |
+| 7 | verification found errors; the transaction was rolled back |
 
 `find` exits 0 when it finds nothing. It never exits 3: it prints the shapes it
 found and marks the scan with `!errors` or `!skipped`, because a partial parse
@@ -84,12 +92,13 @@ marks a `--limit` cut and names the full count.
 `apply` exits 5 when a hash no longer matches or a target cannot be re-resolved,
 and 6 when a write fails after validation. It re-reads every target before
 writing, so a file changed during the transaction is a conflict, never a lost
-update.
+update. `check` exits 0 whenever it ran: error diagnostics are rows, not an
+exit code.
 
 Supported languages: Java and Rust. Adding one means updating `src/lang.rs`
 (mapping, `classify`, `describe`), the language dispatch in `src/find.rs`, the
-formatter choice in `src/apply.rs`, and adding a grammar crate that
-`ast-grep-language` supports.
+formatter fallback in `src/apply.rs`, a `.codec.toml` command pair, and a
+grammar crate that `ast-grep-language` supports.
 
 ## 4. Milestones
 
@@ -102,8 +111,8 @@ previous one's acceptance criteria are met and recorded.
 | M0.5 | `tree`: project skeleton, parallel parse, gitignore | done |
 | M1 | `find`: structural patterns | done |
 | M2 | `apply`: atomic edits, validated, rollback | done |
-| M3 | `check` / `fmt`, diagnostics as data | next |
-| M4 | `refs`, then `callers` / `callees` | planned |
+| M3 | `check` / `fmt`, diagnostics as data | done |
+| M4 | `refs`, then `callers` / `callees` | next |
 | M5 | agent loop: budgets, compaction, replay | planned |
 | M6 | benchmark against `str_replace` and `apply_patch` | planned |
 
@@ -183,12 +192,29 @@ Deliberately not done: `add_method`/`add_import` macros, semantic refactors,
 cross-file edits, and whole-file reformatting beyond the configured formatter.
 A Java multi-declarator field must be edited as a whole.
 
-### M3 — verification loop
+### M3 — verification loop (done)
 
-- `codec check` returns structured diagnostics (file, range, severity, code,
-  message), not raw compiler text.
-- `codec apply --verify` runs the check after writing and reports both.
-- Roll back to the last valid state when verification fails.
+- `codec check [--parse-only] <path...>` prints rows of
+  `path:start-end severity code message`. `--parse-only` walks the tree-sitter
+  tree; configured mode runs the language's `check` command and parses cargo
+  JSON or `path:line[:col]: severity: message` output.
+- `codec apply --verify` runs that check after writing, prints the diff and the
+  diagnostics together, and restores every file when an error is reported
+  (exit 7). Warnings and notes keep the edit.
+- Per-language `check` and `format` commands come from `.codec.toml`; a missing
+  command or tool is a usage error. Configured formatters read stdin and write
+  stdout, so `--dry-run` still writes nothing.
+- Diagnostics are limited to the requested files; `!filtered` counts the rest.
+  Errors outside the changed files do not trigger rollback.
+- For a type error, `cargo check` prints 416 bytes against codec's 45-byte row
+  (9x). `check src` takes 0.47 s warm with cargo JSON and 0.02 s with
+  `--parse-only`. `apply --verify` adds about 2 ms for a shell check or about
+  0.45 s for `cargo check`.
+- 109 integration tests pass; `clippy -D warnings` clean.
+
+Not done: JSON or SARIF output, per-file config across projects, and
+cross-file diagnostic attribution. A checker that emits a shape other than the
+two parsed above needs a parser addition.
 
 ### M4 — references and call graph
 
@@ -236,11 +262,16 @@ operations with raw code bodies and per-declaration hashes. See
 [`decisions/0002-edit-transactions.md`](decisions/0002-edit-transactions.md).
 Macros will expand to these operations when added.
 
+Decided on 2026-11-17: checks and formatters are per-language commands in
+`.codec.toml`; `check` exits 0 when it ran, and `apply --verify` rolls back on
+error diagnostics. See
+[`decisions/0003-verification-loop.md`](decisions/0003-verification-loop.md).
+
 ## 6. How to verify a change
 
 ```sh
 just lint    # cargo fmt --check + clippy -D warnings
-just test    # 89 integration tests
+just test    # 109 integration tests
 just dev-install
 ```
 
