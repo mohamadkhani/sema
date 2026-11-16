@@ -1,0 +1,137 @@
+mod fail;
+mod lang;
+mod outline;
+mod project;
+mod show;
+mod source;
+mod tree;
+
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use clap::builder::styling::{AnsiColor, Effects, Styles};
+use clap::{Parser, Subcommand};
+
+use crate::fail::Result;
+use crate::lang::Lang;
+
+/// Help and error colors. Icons stay plain; hues carry the structure.
+const STYLES: Styles = Styles::styled()
+    .header(AnsiColor::Cyan.on_default().effects(Effects::BOLD))
+    .usage(AnsiColor::Cyan.on_default().effects(Effects::BOLD))
+    .literal(AnsiColor::Yellow.on_default().effects(Effects::BOLD))
+    .placeholder(AnsiColor::Green.on_default())
+    .valid(AnsiColor::Green.on_default().effects(Effects::BOLD))
+    .invalid(AnsiColor::Red.on_default().effects(Effects::BOLD))
+    .error(AnsiColor::Red.on_default().effects(Effects::BOLD));
+
+/// Structural code navigation for agents.
+///
+/// Output is line-oriented and stable: the second field is a symbol path,
+/// not a line number, so it survives edits.
+#[derive(Parser)]
+#[command(name = "codec", version, about, long_about = None, styles = STYLES)]
+struct Cli {
+    /// Human-readable output (adds indentation hints and full symbol paths).
+    #[arg(long, global = true)]
+    pretty: bool,
+
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// List supported languages.
+    Langs,
+
+    /// Print a file's declaration skeleton.
+    Outline {
+        /// File to outline.
+        path: PathBuf,
+        /// Maximum container depth.
+        #[arg(long, value_name = "N")]
+        depth: Option<usize>,
+        /// Only these labels, comma separated: class,method,field,fn,impl,...
+        #[arg(long, value_name = "LABELS")]
+        kind: Option<String>,
+    },
+
+    /// Print a project skeleton: files, directories, and sampled declarations.
+    Tree {
+        /// Directory or file to summarize.
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Declaration levels printed under each file; 0 means files only.
+        #[arg(long, default_value_t = 1, value_name = "N")]
+        depth: usize,
+        /// Only these labels, comma separated.
+        #[arg(long, value_name = "LABELS")]
+        kind: Option<String>,
+    },
+
+    /// Print one declaration by handle.
+    Show {
+        /// `<file>::<symbol>` or `<symbol>` when `--in` is given.
+        /// A trailing line hint disambiguates overloads: `Foo.total:42`.
+        target: String,
+        /// File to read the symbol from.
+        #[arg(long = "in", value_name = "FILE")]
+        file: Option<PathBuf>,
+        /// Signature only, without the body.
+        #[arg(long)]
+        sig: bool,
+        /// Extra lines of surrounding context.
+        #[arg(long, default_value_t = 0, value_name = "N")]
+        context: usize,
+    },
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let result = match cli.cmd {
+        Cmd::Langs => run_langs(cli.pretty),
+        Cmd::Outline { path, depth, kind } => {
+            outline::run(&path, depth, kind.as_deref(), cli.pretty)
+        }
+        Cmd::Tree { path, depth, kind } => {
+            let kinds = kind.as_deref().map(|k| {
+                k.split(',')
+                    .map(str::trim)
+                    .filter(|k| !k.is_empty())
+                    .collect::<Vec<_>>()
+            });
+            let options = project::Options {
+                depth,
+                kinds,
+                pretty: cli.pretty,
+            };
+            project::run(&path, &options)
+        }
+        Cmd::Show {
+            target,
+            file,
+            sig,
+            context,
+        } => show::run(&target, file.as_deref(), sig, context, cli.pretty),
+    };
+
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("{err}");
+            ExitCode::from(err.code as u8)
+        }
+    }
+}
+
+fn run_langs(pretty: bool) -> Result<()> {
+    for lang in Lang::ALL {
+        if pretty {
+            println!("{:<6} {}", lang.name(), lang.extensions().join(" "));
+        } else {
+            println!("{}:{}", lang.name(), lang.extensions().join(","));
+        }
+    }
+    Ok(())
+}
