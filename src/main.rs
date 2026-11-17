@@ -5,6 +5,7 @@ mod config;
 mod fail;
 mod find;
 mod handle;
+mod init;
 mod lang;
 mod outline;
 mod project;
@@ -150,6 +151,16 @@ enum Cmd {
         parse_only: bool,
     },
 
+    /// Write a starter .codec.toml for the languages under PATH.
+    Init {
+        /// Directory or file to inspect.
+        #[arg(default_value = ".")]
+        path: PathBuf,
+        /// Overwrite an existing .codec.toml.
+        #[arg(long)]
+        force: bool,
+    },
+
     /// Apply a YAML transaction of structural edits as one atomic change.
     Apply {
         /// Transaction file; `-` reads stdin.
@@ -212,6 +223,7 @@ fn main() -> ExitCode {
             root,
         } => call::run_callees(&target, depth, &root),
         Cmd::Check { paths, parse_only } => check::run(&paths, parse_only),
+        Cmd::Init { path, force } => init::run(&path, force),
         Cmd::Apply {
             path,
             dry_run,

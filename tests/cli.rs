@@ -3986,3 +3986,136 @@ fn find_non_declaration_zero_match_has_no_modifier_hint() {
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(run.stdout.is_empty(), "{}", run.stdout);
 }
+
+#[test]
+fn init_writes_a_starter_for_detected_languages() {
+    let dir = TempDir::new("init-both");
+    dir.write("src/a.rs", "fn a() {}\n");
+    dir.write("A.java", "class A {}\n");
+    let root = dir.path.to_str().expect("utf-8 path");
+
+    let run = codec(&["init", root]);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.contains("(rust, java)"), "{}", run.stdout);
+    let config = read(&dir.path.join(".codec.toml"));
+    assert!(config.contains("[rust]"), "{config}");
+    assert!(config.contains("[java]"), "{config}");
+    assert!(config.contains("cargo check"), "{config}");
+    assert!(config.contains("javac -Xlint"), "{config}");
+    assert!(
+        config.contains("Every other command works without this file"),
+        "{config}"
+    );
+}
+
+#[test]
+fn init_detects_only_the_languages_present() {
+    let dir = TempDir::new("init-java");
+    dir.write("A.java", "class A {}\n");
+    let root = dir.path.to_str().expect("utf-8 path");
+
+    let run = codec(&["init", root]);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let config = read(&dir.path.join(".codec.toml"));
+    assert!(config.contains("[java]"), "{config}");
+    assert!(!config.contains("[rust]"), "{config}");
+}
+
+#[test]
+fn init_refuses_to_overwrite_without_force() {
+    let dir = TempDir::new("init-existing");
+    dir.write("src/a.rs", "fn a() {}\n");
+    let config_path = dir.write(".codec.toml", "old = true\n");
+    let root = dir.path.to_str().expect("utf-8 path");
+
+    let run = codec(&["init", root]);
+
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(run.stderr.contains("already exists"), "{}", run.stderr);
+    assert_eq!(read(&config_path), "old = true\n");
+
+    let forced = codec(&["init", root, "--force"]);
+    assert_eq!(forced.code, 0, "{}", forced.stderr);
+    let config = read(&config_path);
+    assert!(config.contains("[rust]"), "{config}");
+    assert!(!config.contains("old = true"), "{config}");
+}
+
+#[test]
+fn init_without_a_supported_language_writes_nothing() {
+    let dir = TempDir::new("init-empty");
+    let root = dir.path.to_str().expect("utf-8 path");
+
+    let run = codec(&["init", root]);
+
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    assert!(run.stderr.contains("no supported files"), "{}", run.stderr);
+    assert!(!dir.path.join(".codec.toml").exists());
+}
+
+#[test]
+fn init_accepts_a_file_path() {
+    let dir = TempDir::new("init-file");
+    let file = dir.write("a.rs", "fn a() {}\n");
+
+    let run = codec(&["init", file.to_str().expect("utf-8 path")]);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(dir.path.join(".codec.toml").exists());
+}
+
+#[test]
+fn init_generated_rust_config_runs_check() {
+    if !cargo_available() {
+        eprintln!("skipping: cargo is unavailable");
+        return;
+    }
+    let dir = TempDir::new("init-rust-check");
+    dir.write(
+        "Cargo.toml",
+        "[package]\nname = \"init_probe\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
+    );
+    dir.write("src/lib.rs", "pub fn a() {}\n");
+    let root = dir.path.to_str().expect("utf-8 path");
+    assert_eq!(codec(&["init", root]).code, 0);
+
+    let run = codec_in(&["check", "src/lib.rs"], &dir.path);
+
+    assert_eq!(
+        run.code, 0,
+        "stderr: {}\nstdout: {}",
+        run.stderr, run.stdout
+    );
+    assert!(
+        !run.stderr.contains("invalid .codec.toml"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn init_generated_java_config_runs_check() {
+    if Command::new("javac").arg("-version").output().is_err() {
+        eprintln!("skipping: javac is unavailable");
+        return;
+    }
+    let dir = TempDir::new("init-java-check");
+    dir.write("A.java", "class A {}\n");
+    let root = dir.path.to_str().expect("utf-8 path");
+    assert_eq!(codec(&["init", root]).code, 0);
+
+    let run = codec_in(&["check", "A.java"], &dir.path);
+
+    assert_eq!(
+        run.code, 0,
+        "stderr: {}\nstdout: {}",
+        run.stderr, run.stdout
+    );
+    assert!(
+        !run.stderr.contains("invalid .codec.toml"),
+        "{}",
+        run.stderr
+    );
+}
