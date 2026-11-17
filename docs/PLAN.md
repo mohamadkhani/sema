@@ -1,6 +1,6 @@
 # codec — project plan
 
-Status as of 2026-11-17, after M3 (commits `774d91a`, `67d7f59`, `fa66fda`).
+Status as of 2026-11-17, after M4 (commits `36aa992`, `2982ca7`).
 Repository: `the working copy` (Rust). `origin` is the upstream
 repository; `main` is the only long-lived branch.
 
@@ -50,7 +50,17 @@ codec show --in <file> <symbol> [--sig] [--context N]
 codec find '<pattern>' [--in PATH] [--lang java|rust] [--limit N]
 codec apply [FILE] [--dry-run] [--verify] [--no-fmt]
 codec check [--parse-only] <path...>
+codec refs <target> [--root PATH]
+codec callers <target> [--depth N] [--root PATH]
+codec callees <target> [--depth N] [--root PATH]
 ```
+
+`refs`, `callers` and `callees` label every row `exact` or `guess`. `exact`
+requires a same-file, unqualified occurrence of a type or top-level free Rust
+function whose name has one declaration in the file and no shadowing binding or
+import. Methods, fields, constructors, macros, and every cross-file site are
+`guess`. The label rule is recorded in
+[`decisions/0005-reference-labels.md`](decisions/0005-reference-labels.md).
 
 Checks and formatters come from `.codec.toml`, discovered upward from the
 target file or the first requested path. Both commands are optional; a missing
@@ -97,8 +107,9 @@ exit code.
 
 Supported languages: Java and Rust. Adding one means updating `src/lang.rs`
 (mapping, `classify`, `describe`), the language dispatch in `src/find.rs`, the
-formatter fallback in `src/apply.rs`, a `.codec.toml` command pair, and a
-grammar crate that `ast-grep-language` supports.
+formatter fallback in `src/apply.rs`, the reference categories and call
+positions in `src/refs.rs`, a `.codec.toml` command pair, and a grammar crate
+that `ast-grep-language` supports.
 
 ## 4. Milestones
 
@@ -112,8 +123,8 @@ previous one's acceptance criteria are met and recorded.
 | M1 | `find`: structural patterns | done |
 | M2 | `apply`: atomic edits, validated, rollback | done |
 | M3 | `check` / `fmt`, diagnostics as data | done |
-| M4 | `refs`, then `callers` / `callees` | next |
-| M5 | agent loop: budgets, compaction, replay | planned |
+| M4 | `refs`, then `callers` / `callees` | done |
+| M5 | agent loop: budgets, compaction, replay | next |
 | M6 | benchmark against `str_replace` and `apply_patch` | planned |
 
 ### M0 — read path (done)
@@ -219,22 +230,40 @@ Not done: JSON or SARIF output, per-file config across projects, and
 cross-file diagnostic attribution. A checker that emits a shape other than the
 two parsed above needs a parser addition.
 
-### M4 — references and call graph
+### M4 — references and call graph (done)
 
-Order matters: `refs` first, `callers`/`callees` only after it.
+Order matters: `refs` first, `callers`/`callees` on top of it. The label rule
+and the call-graph contract are recorded in
+[`decisions/0005-reference-labels.md`](decisions/0005-reference-labels.md).
 
-- `codec refs <symbol>` lists reference sites, each labelled `exact` or
-  `guess`.
-- Start with a prefilter (`ripgrep` for the identifier) plus tree-sitter
-  verification of each hit. Measure before building any index; build the index
-  only if the measurement demands it.
-- `callers` / `callees` are `refs` restricted to call positions, with
-  `--depth` and `--root`.
-- A call graph built from syntax only is approximate by nature: overloads,
-  trait dispatch, function pointers, and macros break it. Say so in the output.
+Acceptance, all met:
 
-Explicit non-goal: no cross-file type resolution in this milestone. That
-arrives with the language-server layer.
+- `codec refs <target>` lists sites that use the name, excluding the
+  declaration, imports, attributes, and binding sites. Every row is `exact` or
+  `guess`; the summary counts both.
+- `exact` requires the narrow same-file rule: target is a type or top-level
+  free Rust function, one declaration of the name in the file, no shadowing
+  binding or import, and an unqualified, non-member, non-macro occurrence.
+  Methods, fields, constructors, and cross-file sites are always `guess`.
+- `callers` and `callees` restrict references to call positions, with `--depth`
+  (default 1) and `--root`. BFS is cycle-safe and deduplicated; callees resolve
+  only within the target's file, so a cross-file callee is a bare `guess` name.
+- The literal prefilter parses 8 of 15 files for `handle::declarations` on
+  `src/` in 35 ms, and 22 of 57 files for `Command.arg` on clap_builder in
+  0.20 s (633 rows, 97,644 bytes). No index is justified.
+- Across 447 declarations in `src/`, 346 references are exact and 7,407 guess
+  (4.5%). On exact-eligible targets the ratio is 346 of 1,159 (29.9%): 40.2%
+  for free functions, 20.3% for types.
+- `callers --depth 2` on `handle::declarations` takes 0.27 s for 45 rows;
+  `callees` on `handle::resolve_all` takes 3 ms.
+- 167 integration tests pass; `clippy -D warnings` clean.
+
+Explicit non-goal, still open: no cross-file type resolution. The call graph
+is syntax-only and says so in every output. Overloads, trait dispatch,
+function pointers, Java inheritance, and macros can break an edge.
+
+Deliberately not done: a stored reference index, SARIF/JSON output, and a
+precise mode. A language-server layer is the next step if precision is needed.
 
 ### M5 — agent loop
 
@@ -252,7 +281,6 @@ about this project rest on this table, not on intuition.
 
 | Decision | Current leaning | Why it is open |
 |---|---|---|
-| Index storage | none until measured | Premature indexing is unearned maintenance |
 | Semantic layer | LSP client (M4+) | Accurate but per-language setup cost |
 | Java semantics | Spoon or JDT | Needed only if Java refactors go beyond syntax |
 
@@ -270,11 +298,18 @@ Decided on 2026-11-17: checks and formatters are per-language commands in
 error diagnostics. See
 [`decisions/0003-verification-loop.md`](decisions/0003-verification-loop.md).
 
+Decided on 2026-11-17: no cross-file index. A literal prefilter plus parsing
+only the files containing the name answers a 57-file reference query in 0.20 s
+(22 files parsed, 633 rows), so an index would be unearned. Reference labels
+and the call-graph contract are in
+[`decisions/0005-reference-labels.md`](decisions/0005-reference-labels.md);
+revisit the index only if a measured query is too slow.
+
 ## 6. How to verify a change
 
 ```sh
 just lint    # cargo fmt --check + clippy -D warnings
-just test    # 123 integration tests
+just test    # 167 integration tests
 just dev-install
 ```
 

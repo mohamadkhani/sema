@@ -2840,3 +2840,1055 @@ fn check_directory_argument_finds_the_config() {
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(run.stdout, "src/a.rs:2-2 error - boom\n");
 }
+
+fn refs_run(target: &str, root: &Path) -> Run {
+    codec(&[
+        "refs",
+        target,
+        "--root",
+        root.to_str().expect("utf-8 temp path"),
+    ])
+}
+
+fn refs_target(path: &Path, symbol: &str) -> String {
+    format!("{}::{symbol}", path.display())
+}
+
+/// Ref rows are the non-`!` lines; the summary lines start with `!`.
+fn refs_rows(stdout: &str) -> Vec<&str> {
+    stdout
+        .lines()
+        .filter(|line| !line.starts_with('!'))
+        .collect()
+}
+
+fn refs_count(rows: &[&str], label: &str) -> usize {
+    rows.iter().filter(|row| row.ends_with(label)).count()
+}
+
+#[test]
+fn refs_finds_same_file_calls_exactly() {
+    let dir = TempDir::new("refs-exact");
+    let file = dir.write(
+        "a.rs",
+        "fn helper(x: i32) -> i32 { x }\n\nfn caller() {\n    helper(1);\n    helper(2);\n}\n",
+    );
+
+    let run = refs_run(&refs_target(&file, "helper"), &dir.path);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows = refs_rows(&run.stdout);
+    assert_eq!(rows.len(), 2, "{}", run.stdout);
+    assert!(rows[0].contains("a.rs::caller:4 "), "{}", run.stdout);
+    assert!(rows[1].contains("a.rs::caller:5 "), "{}", run.stdout);
+    assert!(
+        rows.iter().all(|row| row.ends_with(" exact")),
+        "{}",
+        run.stdout
+    );
+    // The declaration's own name is not a reference site.
+    assert!(
+        rows.iter().all(|row| !row.contains("::helper:")),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn refs_marks_shadowed_binding_as_guess() {
+    let dir = TempDir::new("refs-shadow");
+    let file = dir.write(
+        "a.rs",
+        "fn helper(x: i32) -> i32 { x }\n\nfn caller() {\n    helper(1);\n    helper(2);\n    let helper = |x: i32| x;\n    helper(4);\n}\n",
+    );
+
+    let run = refs_run(&refs_target(&file, "helper"), &dir.path);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows = refs_rows(&run.stdout);
+    let exact: Vec<&&str> = rows.iter().filter(|row| row.ends_with(" exact")).collect();
+    assert_eq!(exact.len(), 2, "{}", run.stdout);
+    assert!(exact[0].contains("::caller:4 "), "{}", run.stdout);
+    assert!(exact[1].contains("::caller:5 "), "{}", run.stdout);
+    let shadowed = rows
+        .iter()
+        .find(|row| row.contains("::caller:7 "))
+        .expect("shadowed call row");
+    assert!(shadowed.ends_with(" guess"), "{}", run.stdout);
+}
+
+#[test]
+fn refs_marks_cross_file_as_guess() {
+    let dir = TempDir::new("refs-cross-file");
+    let target_file = dir.write("a.rs", "pub fn helper() -> i32 { 1 }\n");
+    dir.write("b.rs", "fn caller() { helper(); }\n");
+
+    let run = refs_run(&refs_target(&target_file, "helper"), &dir.path);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows = refs_rows(&run.stdout);
+    assert_eq!(rows.len(), 1, "{}", run.stdout);
+    assert!(rows[0].contains("b.rs::caller:1 "), "{}", run.stdout);
+    assert!(rows[0].ends_with(" guess"), "{}", run.stdout);
+}
+
+#[test]
+fn refs_marks_methods_as_guess() {
+    let dir = TempDir::new("refs-method");
+    let file = dir.write(
+        "method.rs",
+        "struct Thing;\n\nimpl Thing {\n    fn helper(&self) {}\n    fn caller(&self) { self.helper(); }\n}\n",
+    );
+
+    let run = refs_run(&refs_target(&file, "Thing.helper"), &dir.path);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows = refs_rows(&run.stdout);
+    assert_eq!(rows.len(), 1, "{}", run.stdout);
+    assert!(rows[0].contains("::Thing.caller:5 "), "{}", run.stdout);
+    assert!(rows[0].ends_with(" guess"), "{}", run.stdout);
+}
+
+#[test]
+fn refs_finds_types_exactly() {
+    let dir = TempDir::new("refs-types");
+    let file = dir.write(
+        "types.rs",
+        "struct Point { x: f64 }\n\nimpl Point {\n    fn origin() -> Point {\n        Point { x: 0.0 }\n    }\n}\n\nfn make() -> Point {\n    Point { x: 1.0 }\n}\n",
+    );
+
+    // `Point` resolves to both the struct and its impl. The line hint picks the
+    // declaration.
+    let run = refs_run(&refs_target(&file, "Point:1"), &dir.path);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows = refs_rows(&run.stdout);
+    assert_eq!(rows.len(), 5, "{}", run.stdout);
+    assert!(
+        rows.iter().all(|row| row.ends_with(" exact")),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("::Point.origin:")),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("::make:")),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn refs_import_makes_same_file_guess() {
+    let dir = TempDir::new("refs-import");
+    let file = dir.write(
+        "import.rs",
+        "use crate::helper;\n\nfn helper() {}\n\nfn caller() {\n    helper();\n}\n",
+    );
+
+    let run = refs_run(&refs_target(&file, "helper"), &dir.path);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows = refs_rows(&run.stdout);
+    assert_eq!(rows.len(), 1, "{}", run.stdout);
+    assert!(rows[0].ends_with(" guess"), "{}", run.stdout);
+    assert!(
+        rows.iter().all(|row| !row.contains("::helper:")),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains("!refs: 0 exact, 1 guess"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn refs_java_type_is_exact_and_method_is_guess() {
+    let dir = TempDir::new("refs-java");
+    let file = dir.write(
+        "App.java",
+        "public class App {\n    public void helper() {}\n\n    public void caller() {\n        App app = new App();\n        helper();\n    }\n}\n",
+    );
+
+    let types = refs_run(&refs_target(&file, "App"), &dir.path);
+    assert_eq!(types.code, 0, "{}", types.stderr);
+    let type_rows = refs_rows(&types.stdout);
+    assert_eq!(type_rows.len(), 2, "{}", types.stdout);
+    assert!(
+        type_rows.iter().all(|row| row.ends_with(" exact")),
+        "{}",
+        types.stdout
+    );
+
+    let methods = refs_run(&refs_target(&file, "App.helper"), &dir.path);
+    assert_eq!(methods.code, 0, "{}", methods.stderr);
+    let method_rows = refs_rows(&methods.stdout);
+    assert_eq!(method_rows.len(), 1, "{}", methods.stdout);
+    assert!(method_rows[0].ends_with(" guess"), "{}", methods.stdout);
+}
+
+#[test]
+fn refs_ignores_names_in_comments_and_strings() {
+    let dir = TempDir::new("refs-comments");
+    let file = dir.write(
+        "a.rs",
+        "fn helper() {}\n\nfn caller() {\n    // helper is mentioned here\n    let _s = \"helper\";\n}\n",
+    );
+
+    let run = refs_run(&refs_target(&file, "helper"), &dir.path);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(refs_rows(&run.stdout).is_empty(), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("!refs: 0 exact, 0 guess"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn refs_zero_results_prints_summary() {
+    let dir = TempDir::new("refs-zero");
+    let file = dir.write("a.rs", "fn helper() {}\n");
+
+    let run = refs_run(&refs_target(&file, "helper"), &dir.path);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(refs_rows(&run.stdout).is_empty(), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("!refs: 0 exact, 0 guess"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains(
+            "!syntax-only: exact means one same-file, unqualified declaration with no shadowing or import; everything else is guess"
+        ),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn refs_ambiguous_target_exits_one() {
+    let dir = TempDir::new("refs-ambiguous");
+    let file = dir.write(
+        "amb.rs",
+        "mod a { pub fn run() {} }\nmod b { pub fn run() {} }\n",
+    );
+
+    let run = refs_run(&refs_target(&file, "run"), &dir.path);
+
+    assert_eq!(run.code, 1);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+    assert!(run.stderr.contains("ambiguous"), "{}", run.stderr);
+    assert!(run.stderr.contains("a.run"), "{}", run.stderr);
+    assert!(run.stderr.contains("b.run"), "{}", run.stderr);
+}
+
+#[test]
+fn refs_missing_target_exits_one() {
+    let dir = TempDir::new("refs-missing");
+    let file = dir.write("a.rs", "fn helper() {}\n");
+
+    let run = refs_run(&refs_target(&file, "nope"), &dir.path);
+
+    assert_eq!(run.code, 1);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+    assert!(run.stderr.contains("symbol not found"), "{}", run.stderr);
+    assert!(run.stderr.contains("helper"), "{}", run.stderr);
+}
+
+#[test]
+fn refs_broken_target_exits_three() {
+    let dir = TempDir::new("refs-broken-target");
+    let file = dir.write("broken.rs", "fn helper( {\n");
+
+    let run = refs_run(&refs_target(&file, "helper"), &dir.path);
+
+    assert_eq!(run.code, 3);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+    assert!(run.stderr.contains("syntax error"), "{}", run.stderr);
+}
+
+#[test]
+fn refs_broken_scanned_file_is_marked() {
+    let dir = TempDir::new("refs-broken-scan");
+    let target_file = dir.write("a.rs", "fn helper() {}\nfn caller() { helper(); }\n");
+    dir.write("broken.rs", "fn helper( {\n");
+
+    let run = refs_run(&refs_target(&target_file, "helper"), &dir.path);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows = refs_rows(&run.stdout);
+    assert_eq!(rows.len(), 1, "{}", run.stdout);
+    assert!(rows[0].ends_with(" exact"), "{}", run.stdout);
+    assert!(
+        run.stdout
+            .contains("!errors: 1 file(s) with syntax errors; references there may be missing"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn refs_limits_the_scan_to_the_target_language() {
+    let dir = TempDir::new("refs-language");
+    let target_file = dir.write("a.rs", "fn helper() {}\nfn caller() { helper(); }\n");
+    dir.write(
+        "B.java",
+        "public class B {\n    void helper() {}\n    void caller() { helper(); }\n}\n",
+    );
+
+    let run = refs_run(&refs_target(&target_file, "helper"), &dir.path);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(!run.stdout.contains("B.java"), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("!refs: 1 exact, 0 guess"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn refs_is_deterministic() {
+    let dir = TempDir::new("refs-deterministic");
+    let target_file = dir.write("a.rs", "fn helper() {}\nfn caller() { helper(); }\n");
+    dir.write("b.rs", "fn other() { helper(); }\n");
+
+    let first = refs_run(&refs_target(&target_file, "helper"), &dir.path);
+    let second = refs_run(&refs_target(&target_file, "helper"), &dir.path);
+
+    assert_eq!(first.code, 0, "{}", first.stderr);
+    assert_eq!(second.code, 0, "{}", second.stderr);
+    assert_eq!(first.stdout, second.stdout);
+}
+
+#[test]
+fn refs_root_accepts_a_single_file() {
+    let dir = TempDir::new("refs-single-root");
+    let file = dir.write("a.rs", "fn helper() {}\nfn caller() { helper(); }\n");
+
+    let run = refs_run(&refs_target(&file, "helper"), &file);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.stdout.contains("!refs: 1 exact, 0 guess"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn refs_summary_matches_rows() {
+    let dir = TempDir::new("refs-summary");
+    let target_file = dir.write("a.rs", "fn helper() {}\nfn caller() { helper(); }\n");
+    dir.write("b.rs", "fn other() { helper(); }\n");
+
+    let run = refs_run(&refs_target(&target_file, "helper"), &dir.path);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows = refs_rows(&run.stdout);
+    let exact = refs_count(&rows, " exact");
+    let guess = refs_count(&rows, " guess");
+    assert_eq!(exact, 1, "{}", run.stdout);
+    assert_eq!(guess, 1, "{}", run.stdout);
+    assert_eq!(exact + guess, rows.len(), "{}", run.stdout);
+    assert!(
+        run.stdout
+            .contains(&format!("!refs: {exact} exact, {guess} guess")),
+        "{}",
+        run.stdout
+    );
+}
+
+fn graph_run(command: &str, target: &str, root: &Path, depth: Option<usize>) -> Run {
+    let root = root.to_str().expect("utf-8 temp path");
+    let depth = depth.map(|d| d.to_string());
+    let mut args = vec![command, target, "--root", root];
+    if let Some(depth) = &depth {
+        args.push("--depth");
+        args.push(depth);
+    }
+    codec(&args)
+}
+
+/// Graph rows are the non-`!` lines; the summary lines start with `!`.
+fn graph_rows(stdout: &str) -> Vec<&str> {
+    stdout
+        .lines()
+        .filter(|line| !line.starts_with('!'))
+        .collect()
+}
+
+const SYNTAX_ONLY: &str = "!syntax-only: call edges are approximate; overloads, trait dispatch, function pointers, and macros can break them";
+
+#[test]
+fn callers_lists_direct_callers() {
+    let dir = TempDir::new("callers-direct");
+    let file = dir.write(
+        "a.rs",
+        "fn helper(x: i32) -> i32 { x }\n\nfn run() {\n    helper(1);\n}\n\nfn caller() {\n    helper(2);\n}\n",
+    );
+
+    let run = graph_run("callers", &refs_target(&file, "helper"), &dir.path, None);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows = graph_rows(&run.stdout);
+    assert_eq!(rows.len(), 2, "{}", run.stdout);
+    assert!(rows[0].contains("a.rs::run:4 "), "{}", run.stdout);
+    assert!(rows[1].contains("a.rs::caller:8 "), "{}", run.stdout);
+    assert!(
+        rows.iter().all(|row| row.ends_with(" exact")),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains("!callers: 2 exact, 0 guess"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn callers_depth_two_adds_indirect_callers() {
+    let dir = TempDir::new("callers-depth");
+    let file = dir.write(
+        "a.rs",
+        "fn helper() {}\nfn run() { helper(); }\nfn entry() { run(); }\n",
+    );
+
+    let direct = graph_run("callers", &refs_target(&file, "helper"), &dir.path, None);
+    let indirect = graph_run("callers", &refs_target(&file, "helper"), &dir.path, Some(2));
+
+    assert_eq!(direct.code, 0, "{}", direct.stderr);
+    assert_eq!(indirect.code, 0, "{}", indirect.stderr);
+    assert!(direct.stdout.contains("::run:2 "), "{}", direct.stdout);
+    assert!(!direct.stdout.contains("::entry:3 "), "{}", direct.stdout);
+    assert!(indirect.stdout.contains("::run:2 "), "{}", indirect.stdout);
+    assert!(
+        indirect.stdout.contains(&format!("  {}", file.display()))
+            && indirect.stdout.contains("::entry:3 "),
+        "{}",
+        indirect.stdout
+    );
+    assert!(
+        indirect.stdout.contains("!callers: 2 exact, 0 guess"),
+        "{}",
+        indirect.stdout
+    );
+}
+
+#[test]
+fn callers_marks_shadowed_call_as_guess() {
+    let dir = TempDir::new("callers-shadow");
+    let file = dir.write(
+        "a.rs",
+        "fn helper(x: i32) -> i32 { x }\n\nfn caller() {\n    helper(1);\n    helper(2);\n    let helper = |x: i32| x;\n    helper(4);\n}\n",
+    );
+
+    let run = graph_run("callers", &refs_target(&file, "helper"), &dir.path, None);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows = graph_rows(&run.stdout);
+    assert_eq!(rows.len(), 3, "{}", run.stdout);
+    let shadowed = rows
+        .iter()
+        .find(|row| row.contains("::caller:7 "))
+        .expect("shadowed call row");
+    assert!(shadowed.ends_with(" guess"), "{}", run.stdout);
+    assert!(
+        rows.iter().filter(|row| row.ends_with(" exact")).count() == 2,
+        "{}",
+        run.stdout
+    );
+    // The `let helper` binding site is not a reference.
+    assert!(
+        rows.iter().all(|row| !row.contains("::caller:6 ")),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn callers_cycle_terminates() {
+    let dir = TempDir::new("callers-cycle");
+    let file = dir.write("a.rs", "fn a() { b(); }\nfn b() { a(); }\n");
+
+    let run = graph_run("callers", &refs_target(&file, "a"), &dir.path, Some(3));
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows = graph_rows(&run.stdout);
+    assert_eq!(rows.len(), 2, "{}", run.stdout);
+    let mut unique: Vec<&str> = rows.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), rows.len(), "{}", run.stdout);
+}
+
+#[test]
+fn callees_lists_calls_inside_the_target() {
+    let dir = TempDir::new("callees-direct");
+    let file = dir.write(
+        "a.rs",
+        "struct Thing;\n\nimpl Thing {\n    fn make() -> Thing { Thing }\n}\n\nfn helper() -> i32 { 1 }\n\nfn run() {\n    helper();\n    Thing::make();\n}\n",
+    );
+
+    let run = graph_run("callees", &refs_target(&file, "run"), &dir.path, None);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows = graph_rows(&run.stdout);
+    assert_eq!(rows.len(), 2, "{}", run.stdout);
+    let helper = rows
+        .iter()
+        .find(|row| row.contains("::run:10 "))
+        .expect("helper row");
+    assert!(
+        helper.contains(&format!(" exact -> {}::helper:", file.display())),
+        "{}",
+        run.stdout
+    );
+    let make = rows
+        .iter()
+        .find(|row| row.contains("::run:11 "))
+        .expect("make row");
+    assert!(make.contains(" guess -> "), "{}", run.stdout);
+    assert!(make.contains("::Thing.make:"), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("!callees: 1 exact, 1 guess"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn callees_depth_two_follows_same_file_callees() {
+    let dir = TempDir::new("callees-depth");
+    let file = dir.write(
+        "a.rs",
+        "fn leaf() {}\nfn middle() { leaf(); }\nfn run() { middle(); }\n",
+    );
+
+    let direct = graph_run("callees", &refs_target(&file, "run"), &dir.path, None);
+    let indirect = graph_run("callees", &refs_target(&file, "run"), &dir.path, Some(2));
+
+    assert_eq!(direct.code, 0, "{}", direct.stderr);
+    assert_eq!(indirect.code, 0, "{}", indirect.stderr);
+    assert!(direct.stdout.contains("::middle:"), "{}", direct.stdout);
+    assert!(!direct.stdout.contains("::leaf:"), "{}", direct.stdout);
+    assert!(indirect.stdout.contains("::middle:"), "{}", indirect.stdout);
+    assert!(
+        indirect
+            .stdout
+            .contains(&format!("  {}::middle:2 ", file.display())),
+        "{}",
+        indirect.stdout
+    );
+    assert!(
+        indirect
+            .stdout
+            .contains(&format!("-> {}::leaf:", file.display())),
+        "{}",
+        indirect.stdout
+    );
+    assert!(
+        indirect.stdout.contains("!callees: 2 exact, 0 guess"),
+        "{}",
+        indirect.stdout
+    );
+}
+
+#[test]
+fn callees_cross_file_is_bare_name_guess() {
+    let dir = TempDir::new("callees-cross-file");
+    let file = dir.write("a.rs", "fn run() { helper(); }\n");
+    dir.write("b.rs", "fn helper() {}\n");
+
+    let run = graph_run("callees", &refs_target(&file, "run"), &dir.path, None);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows = graph_rows(&run.stdout);
+    assert_eq!(rows.len(), 1, "{}", run.stdout);
+    assert!(rows[0].ends_with(" guess -> helper"), "{}", run.stdout);
+    assert!(!run.stdout.contains("b.rs"), "{}", run.stdout);
+    assert!(!run.stdout.contains("::helper:"), "{}", run.stdout);
+}
+
+#[test]
+fn callees_with_no_calls_prints_summary() {
+    let dir = TempDir::new("callees-empty");
+    let file = dir.write("a.rs", "fn quiet() {}\n");
+
+    let run = graph_run("callees", &refs_target(&file, "quiet"), &dir.path, None);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(graph_rows(&run.stdout).is_empty(), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("!callees: 0 exact, 0 guess"),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stdout.contains(SYNTAX_ONLY), "{}", run.stdout);
+}
+
+#[test]
+fn callers_and_callees_state_the_syntax_only_limit() {
+    let dir = TempDir::new("graph-syntax-only");
+    let file = dir.write("a.rs", "fn helper() {}\nfn run() { helper(); }\n");
+
+    let callers = graph_run("callers", &refs_target(&file, "helper"), &dir.path, None);
+    let callees = graph_run("callees", &refs_target(&file, "run"), &dir.path, None);
+
+    assert_eq!(callers.code, 0, "{}", callers.stderr);
+    assert_eq!(callees.code, 0, "{}", callees.stderr);
+    assert!(callers.stdout.contains(SYNTAX_ONLY), "{}", callers.stdout);
+    assert!(callees.stdout.contains(SYNTAX_ONLY), "{}", callees.stdout);
+}
+
+#[test]
+fn callers_depth_zero_exits_two() {
+    let dir = TempDir::new("callers-depth-zero");
+    let file = dir.write("a.rs", "fn helper() {}\n");
+
+    let run = graph_run("callers", &refs_target(&file, "helper"), &dir.path, Some(0));
+
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+    assert!(run.stderr.contains("depth"), "{}", run.stderr);
+}
+
+#[test]
+fn callers_root_missing_exits_one() {
+    let dir = TempDir::new("callers-root-missing");
+    let file = dir.write("a.rs", "fn helper() {}\n");
+    let missing = dir.path.join("nope");
+
+    let run = graph_run("callers", &refs_target(&file, "helper"), &missing, None);
+
+    assert_eq!(run.code, 1, "{}", run.stderr);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+    assert!(run.stderr.contains("no such path"), "{}", run.stderr);
+}
+
+#[test]
+fn callers_and_callees_are_deterministic() {
+    let dir = TempDir::new("graph-deterministic");
+    let file = dir.write(
+        "a.rs",
+        "fn helper() {}\nfn middle() { helper(); }\nfn entry() { middle(); }\n",
+    );
+    dir.write("b.rs", "fn other() { helper(); }\n");
+
+    for command in ["callers", "callees"] {
+        let first = graph_run(command, &refs_target(&file, "middle"), &dir.path, Some(2));
+        let second = graph_run(command, &refs_target(&file, "middle"), &dir.path, Some(2));
+        assert_eq!(first.code, 0, "{}", first.stderr);
+        assert_eq!(second.code, 0, "{}", second.stderr);
+        assert_eq!(first.stdout, second.stdout, "{command} output differed");
+    }
+}
+
+#[test]
+fn callees_does_not_include_calls_outside_the_target() {
+    let dir = TempDir::new("callees-scope");
+    let file = dir.write(
+        "a.rs",
+        "fn helper() {}\nfn run() { helper(); }\nfn sibling() { helper(); }\n",
+    );
+
+    let run = graph_run("callees", &refs_target(&file, "run"), &dir.path, None);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows = graph_rows(&run.stdout);
+    assert_eq!(rows.len(), 1, "{}", run.stdout);
+    assert!(rows[0].contains("::run:2 "), "{}", run.stdout);
+    assert!(!run.stdout.contains("::sibling:"), "{}", run.stdout);
+}
+
+#[test]
+fn refs_excludes_binding_sites_and_enclosing_shadowing() {
+    let dir = TempDir::new("refs-shadow-scopes");
+    let file = dir.write(
+        "shadow.rs",
+        "struct Thing;\nstruct Wrapper;\n\nimpl<Thing> Wrapper {\n    fn get(&self) -> Option<Thing> { None }\n}\n\nfn helper() {}\n\nfn local() {\n    let helper = || {};\n    helper();\n    struct Thing;\n    let _: Thing = Thing;\n}\n",
+    );
+
+    let thing = codec(&[
+        "refs",
+        &format!("{}::Thing", file.display()),
+        "--root",
+        &dir.path.display().to_string(),
+    ]);
+    assert_eq!(thing.code, 0, "{}", thing.stderr);
+    assert!(
+        thing.stdout.contains("::Wrapper.get:5") && thing.stdout.contains("guess"),
+        "{}",
+        thing.stdout
+    );
+    assert!(
+        !thing.stdout.contains("::Wrapper.get:4"),
+        "the impl's generic parameter is a binding, not a reference:\n{}",
+        thing.stdout
+    );
+    assert!(
+        !thing.stdout.contains("::local:12"),
+        "the local struct declaration is not a reference:\n{}",
+        thing.stdout
+    );
+
+    let helper = codec(&[
+        "refs",
+        &format!("{}::helper", file.display()),
+        "--root",
+        &dir.path.display().to_string(),
+    ]);
+    assert_eq!(helper.code, 0, "{}", helper.stderr);
+    assert!(
+        helper.stdout.contains("::local:12") && helper.stdout.contains("guess"),
+        "{}",
+        helper.stdout
+    );
+    assert_eq!(
+        helper
+            .stdout
+            .lines()
+            .filter(|line| line.contains("::local:"))
+            .count(),
+        1,
+        "the `let helper` binding must not be a row:\n{}",
+        helper.stdout
+    );
+}
+
+#[test]
+fn refs_qualified_path_is_guess_even_when_the_name_is_local() {
+    let dir = TempDir::new("refs-qualified");
+    dir.write("other.rs", "pub struct Thing;\n");
+    let file = dir.write(
+        "a.rs",
+        "pub struct Thing;\nfn local(_: Thing) {}\nfn qualified(_: other::Thing) {}\n",
+    );
+    let run = codec(&[
+        "refs",
+        &format!("{}::Thing", file.display()),
+        "--root",
+        &dir.path.display().to_string(),
+    ]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows: Vec<&str> = run
+        .stdout
+        .lines()
+        .filter(|line| line.starts_with(&file.display().to_string()))
+        .collect();
+    assert_eq!(rows.len(), 2, "{}", run.stdout);
+    assert!(rows[0].ends_with("exact"), "{}", run.stdout);
+    assert!(rows[1].ends_with("guess"), "{}", run.stdout);
+}
+
+#[test]
+fn refs_macro_token_is_guess() {
+    let dir = TempDir::new("refs-macro");
+    let file = dir.write(
+        "m.rs",
+        "pub fn helper() {}\nfn direct() { helper(); }\nfn mac() { m!(helper); }\nmacro_rules! m { ($x:ident) => {}; }\n",
+    );
+    let run = codec(&[
+        "refs",
+        &format!("{}::helper", file.display()),
+        "--root",
+        &dir.path.display().to_string(),
+    ]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows: Vec<&str> = run
+        .stdout
+        .lines()
+        .filter(|line| line.starts_with(&file.display().to_string()))
+        .collect();
+    assert_eq!(rows.len(), 2, "{}", run.stdout);
+    assert!(rows[0].ends_with("exact"), "{}", run.stdout);
+    assert!(rows[1].ends_with("guess"), "{}", run.stdout);
+}
+
+#[test]
+fn refs_member_accesses_are_never_exact() {
+    let dir = TempDir::new("refs-member");
+    let file = dir.write(
+        "member.rs",
+        "fn helper() {}\nfn methodish(v: Vec<i32>) { v.helper(); }\nstruct S { other: i32 }\nfn fieldish(s: S) { let _ = s.helper; }\nfn literal() -> S { S { helper: 1 } }\n",
+    );
+    let run = codec(&[
+        "refs",
+        &format!("{}::helper:1", file.display()),
+        "--root",
+        &dir.path.display().to_string(),
+    ]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows: Vec<&str> = run
+        .stdout
+        .lines()
+        .filter(|line| line.starts_with(&file.display().to_string()))
+        .collect();
+    assert_eq!(rows.len(), 3, "{}", run.stdout);
+    assert!(
+        rows.iter().all(|row| row.ends_with("guess")),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn refs_hoisted_local_item_shadows_before_its_line() {
+    let dir = TempDir::new("refs-hoisted");
+    let file = dir.write(
+        "hoisted.rs",
+        "fn helper() -> i32 { 1 }\nfn caller() -> i32 {\n    let x = helper();\n    fn helper() -> i32 { 2 }\n    x\n}\n",
+    );
+    let run = codec(&[
+        "refs",
+        &format!("{}::helper", file.display()),
+        "--root",
+        &dir.path.display().to_string(),
+    ]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows: Vec<&str> = run
+        .stdout
+        .lines()
+        .filter(|line| line.starts_with(&file.display().to_string()))
+        .collect();
+    assert_eq!(rows.len(), 1, "{}", run.stdout);
+    assert!(rows[0].ends_with("guess"), "{}", run.stdout);
+}
+
+#[test]
+fn refs_attributes_and_extern_crates_are_not_rows() {
+    let dir = TempDir::new("refs-attributes");
+    let file = dir.write(
+        "attrs.rs",
+        "extern crate helper;\n#[helper]\nfn helper() {}\n",
+    );
+    let run = codec(&[
+        "refs",
+        &format!("{}::helper", file.display()),
+        "--root",
+        &dir.path.display().to_string(),
+    ]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.stdout.contains("!refs: 0 exact, 0 guess"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn refs_attributes_a_call_to_the_right_java_declarator() {
+    let dir = TempDir::new("refs-declarator");
+    let file = dir.write(
+        "F.java",
+        "class F {\n    static int helper() { return 1; }\n    int a = helper(), b = 1;\n}\n",
+    );
+    let run = codec(&[
+        "refs",
+        &format!("{}::F.helper", file.display()),
+        "--root",
+        &dir.path.display().to_string(),
+    ]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.contains("::F.a:"), "{}", run.stdout);
+    assert!(!run.stdout.contains("::F.b:"), "{}", run.stdout);
+}
+
+#[test]
+fn refs_enum_pattern_and_unit_struct_are_guesses() {
+    let dir = TempDir::new("refs-patterns");
+    let file = dir.write(
+        "patterns.rs",
+        "enum Thing { A }\nstruct Other;\nfn f(t: Thing) -> Other {\n    match t {\n        Thing::A => {}\n    }\n    let _ = Other;\n    Other\n}\n",
+    );
+    let enum_run = codec(&[
+        "refs",
+        &format!("{}::Thing", file.display()),
+        "--root",
+        &dir.path.display().to_string(),
+    ]);
+    assert_eq!(enum_run.code, 0, "{}", enum_run.stderr);
+    let rows: Vec<&str> = enum_run
+        .stdout
+        .lines()
+        .filter(|line| line.starts_with(&file.display().to_string()))
+        .collect();
+    assert_eq!(rows.len(), 2, "{}", enum_run.stdout);
+    assert!(
+        rows.iter().any(|row| row.ends_with("exact")),
+        "{}",
+        enum_run.stdout
+    );
+    assert!(
+        rows.iter().any(|row| row.ends_with("guess")),
+        "{}",
+        enum_run.stdout
+    );
+
+    let struct_run = codec(&[
+        "refs",
+        &format!("{}::Other", file.display()),
+        "--root",
+        &dir.path.display().to_string(),
+    ]);
+    assert_eq!(struct_run.code, 0, "{}", struct_run.stderr);
+    let rows: Vec<&str> = struct_run
+        .stdout
+        .lines()
+        .filter(|line| line.starts_with(&file.display().to_string()))
+        .collect();
+    assert_eq!(rows.len(), 3, "{}", struct_run.stdout);
+    assert_eq!(
+        rows.iter().filter(|row| row.ends_with("exact")).count(),
+        1,
+        "{}",
+        struct_run.stdout
+    );
+    assert_eq!(
+        rows.iter().filter(|row| row.ends_with("guess")).count(),
+        2,
+        "{}",
+        struct_run.stdout
+    );
+}
+
+#[test]
+fn callees_resolves_a_java_constructor_to_the_class() {
+    let dir = TempDir::new("callees-ctor");
+    let file = dir.write(
+        "App.java",
+        "class App {\n    App() {}\n    static App make() { return new App(); }\n}\n",
+    );
+    let run = codec(&[
+        "callees",
+        &format!("{}::App.make", file.display()),
+        "--root",
+        &dir.path.display().to_string(),
+    ]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let row = run
+        .stdout
+        .lines()
+        .find(|line| line.contains("-> "))
+        .expect("a callee row");
+    assert!(row.contains("::App:1"), "{}", run.stdout);
+    assert!(row.contains(" exact -> "), "{}", run.stdout);
+}
+
+#[test]
+fn graph_wrong_language_root_exits_two() {
+    let dir = TempDir::new("graph-wrong-root");
+    let rust = dir.write("a.rs", "fn helper() {}\n");
+    let java = dir.write("B.java", "class B {}\n");
+    let run = codec(&[
+        "refs",
+        &format!("{}::helper", rust.display()),
+        "--root",
+        &java.display().to_string(),
+    ]);
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(run.stderr.contains("is java, not rust"), "{}", run.stderr);
+}
+
+#[test]
+fn callees_with_an_empty_root_does_not_print_files_zero() {
+    let dir = TempDir::new("callees-empty-root");
+    let file = dir.write(
+        "a.rs",
+        "fn helper() -> i32 { 1 }\nfn target() -> i32 { helper() }\n",
+    );
+    let empty = dir.path.join("empty");
+    std::fs::create_dir_all(&empty).expect("empty root");
+    let run = codec(&[
+        "callees",
+        &format!("{}::target", file.display()),
+        "--root",
+        &empty.display().to_string(),
+    ]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.contains("helper"), "{}", run.stdout);
+    assert!(!run.stdout.contains("!files: 0"), "{}", run.stdout);
+}
+
+#[test]
+fn refs_closure_parameter_patterns_are_bindings() {
+    let dir = TempDir::new("refs-closure-patterns");
+    let file = dir.write(
+        "closures.rs",
+        "fn helper() {}\nfn f() {\n    let a = |&helper| helper;\n    let b = |mut helper| helper;\n    let c = |(helper, _)| helper;\n}\n",
+    );
+    let run = codec(&[
+        "refs",
+        &format!("{}::helper", file.display()),
+        "--root",
+        &dir.path.display().to_string(),
+    ]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows: Vec<&str> = run
+        .stdout
+        .lines()
+        .filter(|line| line.starts_with(&file.display().to_string()))
+        .collect();
+    assert_eq!(rows.len(), 3, "{}", run.stdout);
+    assert!(
+        rows.iter().all(|row| row.ends_with("guess")),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn callees_resolves_a_generic_java_constructor() {
+    let dir = TempDir::new("callees-generic-ctor");
+    let file = dir.write(
+        "Box.java",
+        "class Box<T> {\n    Box() {}\n    static Box<String> make() { return new Box<String>(); }\n}\n",
+    );
+    let run = codec(&[
+        "callees",
+        &format!("{}::Box.make", file.display()),
+        "--root",
+        &dir.path.display().to_string(),
+    ]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let row = run
+        .stdout
+        .lines()
+        .find(|line| line.contains("-> "))
+        .expect("a callee row");
+    assert!(row.contains("::Box:1"), "{}", run.stdout);
+    assert!(row.contains(" exact -> "), "{}", run.stdout);
+}
+
+#[test]
+fn refs_java_pattern_binding_is_not_a_row() {
+    let dir = TempDir::new("refs-java-pattern");
+    let file = dir.write(
+        "P.java",
+        "class Thing {}\nclass P {\n    static int f(Object o) {\n        if (o instanceof String Thing) { return Thing.length(); }\n        return 0;\n    }\n}\n",
+    );
+    let run = codec(&[
+        "refs",
+        &format!("{}::Thing", file.display()),
+        "--root",
+        &dir.path.display().to_string(),
+    ]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows: Vec<&str> = run
+        .stdout
+        .lines()
+        .filter(|line| line.starts_with(&file.display().to_string()))
+        .collect();
+    assert_eq!(rows.len(), 1, "{}", run.stdout);
+    assert!(rows[0].ends_with("guess"), "{}", run.stdout);
+}
