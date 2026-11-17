@@ -141,7 +141,18 @@ pub fn run(
             .then_with(|| a.end.cmp(&b.end))
     });
 
-    render(&hits, limit, pretty, error_files, skipped_files);
+    let hints: Vec<String> = if hits.is_empty() {
+        groups
+            .iter()
+            .filter_map(|(lang, _)| {
+                zero_match_hint(pattern, *lang)
+                    .map(|hint| format!("!hint ({}): {hint}\n", lang.name()))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    render(&hits, limit, pretty, error_files, skipped_files, &hints);
     Ok(())
 }
 
@@ -168,11 +179,12 @@ where
     L: LanguageExt + Copy + Sync,
 {
     let query = Pattern::try_new(pattern, lang)
-        .map_err(|err| pattern_failure(pattern_lang, others, err))?;
+        .map_err(|err| pattern_failure(pattern_lang, others, pattern, err))?;
     if pattern_has_error(&query, &lang) {
         return Err(pattern_failure(
             pattern_lang,
             others,
+            pattern,
             "the pattern contains syntax errors",
         ));
     }
@@ -271,8 +283,19 @@ fn bracket_depth(pattern: &str) -> usize {
     max
 }
 
-fn pattern_failure(lang: Lang, others: &[&str], err: impl std::fmt::Display) -> Failure {
+fn pattern_failure(
+    lang: Lang,
+    others: &[&str],
+    pattern: &str,
+    err: impl std::fmt::Display,
+) -> Failure {
     let mut msg = format!("pattern is not valid for {}: {err}", lang.name());
+    msg.push_str(&format!("\n  {}", construct_hint(pattern, lang)));
+    msg.push_str(&format!("\n  valid shapes for {}:", lang.name()));
+    for shape in valid_shapes(lang) {
+        msg.push_str(&format!("\n    {shape}"));
+    }
+    msg.push_str("\nsee README \"Pattern dialect\"");
     if !others.is_empty() {
         msg.push_str(&format!(
             "\npatterns are language specific; if this pattern is {} code, retry with --lang {}",
@@ -281,6 +304,91 @@ fn pattern_failure(lang: Lang, others: &[&str], err: impl std::fmt::Display) -> 
         ));
     }
     Failure::new(USAGE, msg)
+}
+
+fn valid_shapes(lang: Lang) -> &'static [&'static str] {
+    match lang {
+        Lang::Java => &["public class $C { $$$B }", "public int $M($$$A) { $$$B }"],
+        Lang::Rust => &["pub fn $F($$$A) { $$$B }", "pub struct $S { $$$B }"],
+    }
+}
+
+/// A short diagnosis of the common invalid shapes. It does not try to repair
+/// the pattern: an invalid fragment stays a usage error.
+fn construct_hint(pattern: &str, lang: Lang) -> &'static str {
+    if unbalanced(pattern) {
+        return "unbalanced braces, brackets, or parentheses";
+    }
+    let trimmed = pattern.trim_start();
+    let starts_declaration = match lang {
+        Lang::Java => {
+            trimmed.starts_with("class ")
+                || trimmed.starts_with("interface ")
+                || trimmed.starts_with("enum ")
+                || trimmed.starts_with("record ")
+                || trimmed.starts_with("public ")
+                || trimmed.starts_with("private ")
+                || trimmed.starts_with("protected ")
+                || trimmed.starts_with("static ")
+                || trimmed.starts_with("final ")
+                || trimmed.starts_with("abstract ")
+        }
+        Lang::Rust => {
+            trimmed.starts_with("fn ")
+                || trimmed.starts_with("struct ")
+                || trimmed.starts_with("enum ")
+                || trimmed.starts_with("trait ")
+                || trimmed.starts_with("impl ")
+                || trimmed.starts_with("mod ")
+                || trimmed.starts_with("pub fn ")
+                || trimmed.starts_with("pub struct ")
+        }
+    };
+    let method_like = trimmed.starts_with('$') && trimmed.contains('(');
+    if (starts_declaration || method_like) && !pattern.contains('{') && !pattern.contains(';') {
+        "a declaration pattern needs its body (`{ $$$B }`) or a terminating `;`"
+    } else {
+        "the pattern does not parse as one complete node"
+    }
+}
+
+fn unbalanced(pattern: &str) -> bool {
+    let mut parens = 0isize;
+    let mut braces = 0isize;
+    let mut brackets = 0isize;
+    for ch in pattern.chars() {
+        match ch {
+            '(' => parens += 1,
+            ')' => parens -= 1,
+            '{' => braces += 1,
+            '}' => braces -= 1,
+            '[' => brackets += 1,
+            ']' => brackets -= 1,
+            _ => {}
+        }
+    }
+    parens != 0 || braces != 0 || brackets != 0
+}
+
+/// A bare declaration pattern is the common trap: modifiers are part of the
+/// pattern, so `class $C { $$$B }` does not match `public class Foo`.
+fn zero_match_hint(pattern: &str, lang: Lang) -> Option<String> {
+    let trimmed = pattern.trim_start();
+    let first = trimmed.split_whitespace().next()?;
+    let example = match (lang, first) {
+        (Lang::Java, "class") => "public class $C { $$$B }",
+        (Lang::Java, "interface") => "public interface $C { $$$B }",
+        (Lang::Java, "enum") => "public enum $C { $$$B }",
+        (Lang::Java, "record") => "public record $C($$$A) { $$$B }",
+        (Lang::Rust, "fn") => "pub fn $F($$$A) { $$$B }",
+        (Lang::Rust, "struct") => "pub struct $S { $$$B }",
+        (Lang::Rust, "enum") => "pub enum $E { $$$A }",
+        (Lang::Rust, "trait") => "pub trait $T { $$$B }",
+        _ => return None,
+    };
+    Some(format!(
+        "patterns include modifiers, so `{trimmed}` does not match a declaration that has one. Add the modifier, e.g. `{example}`."
+    ))
 }
 
 /// Innermost declaration containing `start`: latest anchor, then narrowest.
@@ -301,6 +409,7 @@ fn render(
     pretty: bool,
     error_files: usize,
     skipped_files: usize,
+    hints: &[String],
 ) {
     let total = hits.len();
     let shown = limit.map_or(total, |n| n.min(total));
@@ -341,6 +450,11 @@ fn render(
         out.push_str(&format!(
             "!skipped: {skipped_files} file(s) could not be read; matches there are missing\n"
         ));
+    }
+    if total == 0 {
+        for hint in hints {
+            out.push_str(hint);
+        }
     }
     print!("{out}");
 }

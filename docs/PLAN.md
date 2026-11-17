@@ -1,6 +1,6 @@
 # codec — project plan
 
-Status as of 2026-11-17, after M4 (commits `36aa992`, `2982ca7`).
+Status as of 2026-11-18, after M4 (`36aa992`, `2982ca7`) and the pattern-dialect follow-up (`abdd618`).
 Repository: `the working copy` (Rust). `origin` is the upstream
 repository; `main` is the only long-lived branch.
 
@@ -98,6 +98,12 @@ Exit codes, which agents branch on:
 found and marks the scan with `!errors` or `!skipped`, because a partial parse
 does not make a shape match untrue, only possibly incomplete. `!truncated`
 marks a `--limit` cut and names the full count.
+
+`find` patterns follow ast-grep's dialect. Modifiers are part of the pattern
+(`class $C` does not match `public class Foo`), declarations need a body or a
+terminating `;`, `$X` is one node, and `$$$X` is a sequence. A zero-match
+declaration pattern prints a modifier hint; an invalid pattern exits 2 with the
+recognized construct and a valid shape. README has the full dialect section.
 
 `apply` exits 5 when a hash no longer matches or a target cannot be re-resolved,
 and 6 when a write fails after validation. It re-reads every target before
@@ -256,7 +262,10 @@ Acceptance, all met:
   for free functions, 20.3% for types.
 - `callers --depth 2` on `handle::declarations` takes 0.27 s for 45 rows;
   `callees` on `handle::resolve_all` takes 3 ms.
-- 167 integration tests pass; `clippy -D warnings` clean.
+- Follow-up (#10): invalid patterns name the construct and show valid shapes;
+  a zero-match declaration pattern hints that modifiers are part of the
+  pattern.
+- 173 integration tests pass; `clippy -D warnings` clean.
 
 Explicit non-goal, still open: no cross-file type resolution. The call graph
 is syntax-only and says so in every output. Overloads, trait dispatch,
@@ -309,7 +318,7 @@ revisit the index only if a measured query is too slow.
 
 ```sh
 just lint    # cargo fmt --check + clippy -D warnings
-just test    # 167 integration tests
+just test    # 173 integration tests
 just dev-install
 ```
 

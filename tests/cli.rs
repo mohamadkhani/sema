@@ -3892,3 +3892,97 @@ fn refs_java_pattern_binding_is_not_a_row() {
     assert_eq!(rows.len(), 1, "{}", run.stdout);
     assert!(rows[0].ends_with("guess"), "{}", run.stdout);
 }
+
+#[test]
+fn find_declaration_pattern_carries_modifiers() {
+    let run = codec(&[
+        "find",
+        "public class $C { $$$B }",
+        "--in",
+        "fixtures/Foo.java",
+        "--lang",
+        "java",
+    ]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.stdout.contains("fixtures/Foo.java::Foo:"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn find_bare_declaration_zero_match_prints_modifier_hint() {
+    let run = codec(&[
+        "find",
+        "class $C { $$$B }",
+        "--in",
+        "fixtures",
+        "--lang",
+        "java",
+    ]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.contains("!hint (java)"), "{}", run.stdout);
+    assert!(run.stdout.contains("modifier"), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("public class $C { $$$B }"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn find_declaration_without_body_names_the_problem() {
+    let run = codec(&["find", "class $C", "--in", "fixtures", "--lang", "java"]);
+    assert_eq!(run.code, 2);
+    assert!(
+        run.stderr
+            .contains("body (`{ $$$B }`) or a terminating `;`"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("public class $C { $$$B }"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn find_method_shape_without_body_names_the_problem() {
+    let run = codec(&["find", "$T $M($$$A)", "--in", "fixtures", "--lang", "java"]);
+    assert_eq!(run.code, 2);
+    assert!(
+        run.stderr
+            .contains("body (`{ $$$B }`) or a terminating `;`"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("public int $M($$$A) { $$$B }"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn find_rust_visibility_hint() {
+    let run = codec(&[
+        "find",
+        "struct $S { $$$B }",
+        "--in",
+        "fixtures",
+        "--lang",
+        "rust",
+    ]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.contains("!hint (rust)"), "{}", run.stdout);
+    assert!(run.stdout.contains("pub struct"), "{}", run.stdout);
+}
+
+#[test]
+fn find_non_declaration_zero_match_has_no_modifier_hint() {
+    let run = codec(&["find", "zzz($A)", "--in", "fixtures/point.rs"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+}
