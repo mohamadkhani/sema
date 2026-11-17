@@ -181,6 +181,27 @@ add `--lang` when a tree mixes languages and the pattern parses in only one.
 
 `--pretty` appends the file's 8-character content hash to each header.
 
+### Pattern dialect
+
+`find` uses ast-grep's pattern language. `$X` matches one node, `$$$X` matches
+a sequence, and the rest of the pattern is ordinary syntax in the target
+language.
+
+- **Modifiers are part of the pattern.** `class $C { $$$B }` does not match
+  `public class Foo`. Write `public class $C { $$$B }`, or one pattern per
+  modifier. This dialect has no modifier wildcard.
+- **Declarations need a body or a terminating `;`.** `class $C` is not a Java
+  fragment; write `class $C { $$$B }`. A method pattern needs its body too:
+  `public int $M($$$A) { $$$B }`.
+- **`$$$` matches a sequence.** `new $T($$$A)` matches any argument list, and
+  `if ($A) { $$$B }` matches any body.
+- **Patterns are language-specific.** Pass `--lang` when a tree mixes
+  languages; the same text can mean different shapes in each.
+
+A zero-match declaration pattern prints a `!hint` naming the modifier trap. An
+invalid pattern exits 2 with the construct it recognized and a valid shape for
+the language.
+
 ### apply
 
 `apply` reads a YAML transaction from a file or stdin and applies every op in
