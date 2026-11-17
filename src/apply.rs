@@ -25,8 +25,9 @@ use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread::JoinHandle;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Deserializer};
@@ -233,7 +234,7 @@ pub fn run(path: &Path, dry_run: bool, no_fmt: bool, verify: bool) -> Result<()>
         return Ok(());
     }
 
-    let mut written: Vec<(PathBuf, String)> = Vec::new();
+    let mut written: Vec<Written> = Vec::new();
     for (path, content) in &contents {
         let plan = &plans[path];
         if let Err(err) = write_atomic(path, content) {
@@ -252,7 +253,11 @@ pub fn run(path: &Path, dry_run: bool, no_fmt: bool, verify: bool) -> Result<()>
             }
             return Err(Failure::new(IO, msg));
         }
-        written.push((path.clone(), plan.source.text.clone()));
+        written.push(Written {
+            path: path.clone(),
+            original: plan.source.text.clone(),
+            content: content.clone(),
+        });
     }
 
     if !verify {
@@ -272,17 +277,35 @@ pub fn run(path: &Path, dry_run: bool, no_fmt: bool, verify: bool) -> Result<()>
     verify_written(&contents, &plans, &written)
 }
 
+/// A file this transaction wrote, with both the bytes it wrote and the bytes
+/// that were there before.
+struct Written {
+    path: PathBuf,
+    original: String,
+    content: String,
+}
+
 /// Put every written file back from the bytes planned at the start. Returns one
 /// description per file that could not be restored.
-fn restore(written: &[(PathBuf, String)], plans: &BTreeMap<PathBuf, FilePlan>) -> Vec<String> {
+///
+/// A file whose current bytes are not what this transaction wrote was changed
+/// by someone else in the meantime (a checker can do it too). Overwriting that
+/// change would lose work, so the file is reported instead.
+fn restore(written: &[Written], plans: &BTreeMap<PathBuf, FilePlan>) -> Vec<String> {
     let mut failures = Vec::new();
-    for (path, original) in written.iter().rev() {
-        if let Err(err) = write_atomic(path, original) {
-            let display = plans.get(path).map_or_else(
-                || path.display().to_string(),
-                |plan| plan.display.display().to_string(),
-            );
-            failures.push(format!("{display} ({err})"));
+    for entry in written.iter().rev() {
+        let display = plans.get(&entry.path).map_or_else(
+            || entry.path.display().to_string(),
+            |plan| plan.display.display().to_string(),
+        );
+        match fs::read_to_string(&entry.path) {
+            Ok(current) if current == entry.content => {
+                if let Err(err) = write_atomic(&entry.path, &entry.original) {
+                    failures.push(format!("{display} ({err})"));
+                }
+            }
+            Ok(_) => failures.push(format!("{display}: changed during rollback; not restored")),
+            Err(err) => failures.push(format!("{display} (cannot re-read during rollback: {err})")),
         }
     }
     failures
@@ -293,7 +316,7 @@ fn restore(written: &[(PathBuf, String)], plans: &BTreeMap<PathBuf, FilePlan>) -
 fn verify_written(
     contents: &BTreeMap<PathBuf, String>,
     plans: &BTreeMap<PathBuf, FilePlan>,
-    written: &[(PathBuf, String)],
+    written: &[Written],
 ) -> Result<()> {
     let files: Vec<PathBuf> = contents.keys().cloned().collect();
     let report = match check::collect(&files, false) {
@@ -358,9 +381,13 @@ fn verify_written(
         ));
     }
     out.push_str(&format!(
-        "!verified: {} diagnostic(s), 0 error(s)\n",
+        "!verified: {} diagnostic(s), 0 error(s)",
         report.rows.len()
     ));
+    if report.filtered > 0 {
+        out.push_str(&format!("; {} filtered", report.filtered));
+    }
+    out.push('\n');
     print!("{out}");
     Ok(())
 }
@@ -856,6 +883,33 @@ fn configured_formatter(path: &Path, lang: Lang) -> Result<Option<(String, PathB
     Ok(Some((command.to_string(), located.path)))
 }
 
+/// Feed `content` to the child's stdin from a separate thread.
+///
+/// Writing everything before draining stdout deadlocks once both pipes fill: a
+/// formatter with more than a pipe buffer of output stops reading while it
+/// writes, and the writer blocks in turn. The caller drains stdout with
+/// `wait_with_output` while this thread feeds stdin.
+fn spawn_stdin_writer(child: &mut Child, content: &str) -> Option<JoinHandle<std::io::Result<()>>> {
+    let mut stdin = child.stdin.take()?;
+    let bytes = content.as_bytes().to_vec();
+    Some(std::thread::spawn(move || stdin.write_all(&bytes)))
+}
+
+/// Wait for the stdin writer. A child that exits without reading all of its
+/// input closes the pipe; that is not an error, because the child's status is
+/// checked separately.
+fn finish_stdin_writer(writer: Option<JoinHandle<std::io::Result<()>>>) -> std::io::Result<()> {
+    let Some(writer) = writer else {
+        return Ok(());
+    };
+    match writer.join() {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(err)) if err.kind() == ErrorKind::BrokenPipe => Ok(()),
+        Ok(Err(err)) => Err(err),
+        Err(_) => Err(std::io::Error::other("the stdin writer panicked")),
+    }
+}
+
 /// Run a configured formatter: new content on stdin, formatted content on
 /// stdout, in the target file's directory.
 fn format_configured(
@@ -882,19 +936,16 @@ fn format_configured(
             ))
         })?;
 
-    if let Some(mut stdin) = child.stdin.take()
-        && let Err(err) = stdin.write_all(content.as_bytes())
-    {
-        let _ = child.wait();
-        return Err(Failure::usage(format!(
-            "cannot send {} to the format command `{command}`: {err}",
-            path.display()
-        )));
-    }
-
+    let writer = spawn_stdin_writer(&mut child, content);
     let output = child.wait_with_output().map_err(|err| {
         Failure::usage(format!(
             "cannot read the format command output for {}: {err}",
+            path.display()
+        ))
+    })?;
+    finish_stdin_writer(writer).map_err(|err| {
+        Failure::usage(format!(
+            "cannot send {} to the format command `{command}`: {err}",
             path.display()
         ))
     })?;
@@ -958,21 +1009,15 @@ fn format_rust(path: &Path, content: &str) -> Result<String> {
         }
     };
 
-    if let Some(mut stdin) = child.stdin.take()
-        && let Err(err) = stdin.write_all(content.as_bytes())
-    {
-        let _ = child.wait();
-        return Err(Failure::usage(format!(
-            "cannot send {} to rustfmt: {err}",
-            path.display()
-        )));
-    }
-
+    let writer = spawn_stdin_writer(&mut child, content);
     let output = child.wait_with_output().map_err(|err| {
         Failure::usage(format!(
             "cannot read the rustfmt output for {}: {err}",
             path.display()
         ))
+    })?;
+    finish_stdin_writer(writer).map_err(|err| {
+        Failure::usage(format!("cannot send {} to rustfmt: {err}", path.display()))
     })?;
     if !output.status.success() {
         return Err(Failure::usage(format!(
@@ -1084,19 +1129,16 @@ fn format_java(path: &Path, content: &str) -> Result<String> {
         }
     };
 
-    if let Some(mut stdin) = child.stdin.take()
-        && let Err(err) = stdin.write_all(content.as_bytes())
-    {
-        let _ = child.wait();
-        return Err(Failure::usage(format!(
-            "cannot send {} to clang-format: {err}",
-            path.display()
-        )));
-    }
-
+    let writer = spawn_stdin_writer(&mut child, content);
     let output = child.wait_with_output().map_err(|err| {
         Failure::usage(format!(
             "cannot read the clang-format output for {}: {err}",
+            path.display()
+        ))
+    })?;
+    finish_stdin_writer(writer).map_err(|err| {
+        Failure::usage(format!(
+            "cannot send {} to clang-format: {err}",
             path.display()
         ))
     })?;

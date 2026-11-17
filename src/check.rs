@@ -137,7 +137,7 @@ pub fn collect(paths: &[PathBuf], parse_only: bool) -> Result<Report> {
 /// anything. `apply --verify` calls this before writing.
 pub fn require_configured(paths: &[PathBuf]) -> Result<()> {
     if paths.is_empty() {
-        return Err(Failure::not_found(
+        return Err(Failure::usage(
             "no paths given; pass at least one file or directory",
         ));
     }
@@ -145,20 +145,22 @@ pub fn require_configured(paths: &[PathBuf]) -> Result<()> {
     require_commands(&groups_by_language(paths), &located)
 }
 
-/// The nearest `.codec.toml` for the requested paths, falling back to the
-/// current directory when the first path names a file outside any project.
+/// The nearest `.codec.toml` for the requested paths.
+///
+/// Only the paths decide where the project is. Falling back to the caller's
+/// directory would let a target outside any project verify against a different
+/// project's configuration.
 fn locate(requested: &[PathBuf]) -> Result<Located> {
-    let cwd = env::current_dir()
-        .map_err(|err| Failure::usage(format!("cannot determine current directory: {err}")))?;
-    let located = match config::Config::find(&requested[0])? {
-        Some(located) => Some(located),
-        None => config::Config::find(&cwd)?,
+    let Some(first) = requested.first() else {
+        return Err(Failure::usage(
+            "no paths given; pass at least one file or directory",
+        ));
     };
-    let Some(located) = located else {
+    let Some(located) = config::Config::find(first)? else {
         return Err(Failure::usage(format!(
             "no {} found from {}; pass --parse-only for a syntax check",
             config::FILE_NAME,
-            cwd.display()
+            first.display()
         )));
     };
     Ok(located)
@@ -168,7 +170,7 @@ fn locate(requested: &[PathBuf]) -> Result<Located> {
 /// and reject a directly named unsupported file.
 fn expand(paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
     if paths.is_empty() {
-        return Err(Failure::not_found(
+        return Err(Failure::usage(
             "no paths given; pass at least one file or directory",
         ));
     }
@@ -257,6 +259,8 @@ fn collect_configured(files: &[PathBuf], requested: &[PathBuf]) -> Result<Report
     let groups = groups_by_language(files);
     require_commands(&groups, &located)?;
 
+    let cwd = env::current_dir()
+        .map_err(|err| Failure::usage(format!("cannot determine current directory: {err}")))?;
     let wanted: BTreeSet<PathBuf> = files.iter().map(|path| absolute(path)).collect();
     let mut diagnostics = Vec::new();
     let mut filtered = 0usize;
@@ -277,12 +281,15 @@ fn collect_configured(files: &[PathBuf], requested: &[PathBuf]) -> Result<Report
             let mut parsed = parse_output(&output.stdout);
             parsed.extend(parse_output(&output.stderr));
 
-            if !output.status.success() && parsed.is_empty() {
+            // A non-zero exit is a tool failure unless the tool also reported
+            // an error row. Warnings alone mean the check itself did not run.
+            let reported_error = parsed.iter().any(|row| row.severity.is_error());
+            if !output.status.success() && !reported_error {
                 return Err(command_failed(command, &output, file, &located));
             }
 
             for row in parsed {
-                match resolve(row, &located, &wanted) {
+                match resolve(row, &located, &wanted, &cwd) {
                     Some(diagnostic) => diagnostics.push(diagnostic),
                     None => filtered += 1,
                 }
@@ -424,30 +431,68 @@ pub(crate) fn tail(text: &str) -> Option<String> {
 
 /// Resolve a diagnostic's file against the project, keep it only when it is
 /// one of the requested files, and make its path relative to the project.
-fn resolve(row: Parsed, located: &Located, wanted: &BTreeSet<PathBuf>) -> Option<Diagnostic> {
-    let raw = Path::new(&row.file);
-    let path = if raw.is_absolute() {
-        raw.to_path_buf()
-    } else {
-        located.dir.join(raw)
-    };
-    let path = std::fs::canonicalize(&path).unwrap_or(path);
-    if !wanted.contains(&path) {
-        return None;
+///
+/// A checker may spell the file relative to the config directory, to the
+/// caller's directory, or to a workspace root above both. The first two are
+/// tried directly; the workspace form is accepted only when exactly one
+/// requested path ends with the reported one.
+fn resolve(
+    row: Parsed,
+    located: &Located,
+    wanted: &BTreeSet<PathBuf>,
+    cwd: &Path,
+) -> Option<Diagnostic> {
+    // A cargo message without spans has no file of its own: a linker failure
+    // is still an error the transaction must be able to roll back on.
+    if row.file == "-" {
+        return Some(row_at(row, "-".to_string()));
     }
+
+    let raw = Path::new(&row.file);
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if raw.is_absolute() {
+        candidates.push(raw.to_path_buf());
+    } else {
+        candidates.push(located.dir.join(raw));
+        candidates.push(cwd.join(raw));
+    }
+    let mut path = candidates
+        .into_iter()
+        .map(|candidate| std::fs::canonicalize(&candidate).unwrap_or(candidate))
+        .find(|candidate| wanted.contains(candidate));
+
+    if path.is_none() && !raw.is_absolute() {
+        // Cargo in a workspace reports member files relative to the workspace
+        // root, which sits above the config directory. A unique suffix is the
+        // one requested file the checker can mean.
+        let matches: Vec<&PathBuf> = wanted
+            .iter()
+            .filter(|candidate| candidate.ends_with(raw))
+            .collect();
+        if matches.len() == 1 {
+            path = Some(matches[0].clone());
+        }
+    }
+
+    let path = path?;
     let display = path
         .strip_prefix(&located.dir)
         .unwrap_or(&path)
         .display()
         .to_string();
-    Some(Diagnostic {
-        path: display,
+    Some(row_at(row, display))
+}
+
+/// A diagnostic row with its resolved path applied.
+fn row_at(row: Parsed, path: String) -> Diagnostic {
+    Diagnostic {
+        path,
         start: row.start,
         end: row.end,
         severity: row.severity,
         message: row.message,
         code: row.code,
-    })
+    }
 }
 
 fn absolute(path: &Path) -> PathBuf {
@@ -514,7 +559,7 @@ fn parse_output(text: &str) -> Vec<Parsed> {
 
         if let Some(index) = last {
             let detail = line.trim();
-            if !detail.is_empty() {
+            if !detail.is_empty() && !summary_line(detail) {
                 out[index].message.push(' ');
                 out[index].message.push_str(detail);
             }
@@ -534,19 +579,6 @@ fn cargo_diagnostic(value: &Value) -> Option<Parsed> {
     let message = value.get("message")?;
     let severity = Severity::from_level(message.get("level")?.as_str()?)?;
 
-    let spans = message.get("spans")?.as_array()?;
-    let span = spans
-        .iter()
-        .find(|span| span.get("is_primary").and_then(Value::as_bool) == Some(true))
-        .or_else(|| spans.first())?;
-
-    let file = span.get("file_name")?.as_str()?.to_string();
-    let start = span.get("line_start")?.as_u64()? as usize;
-    let end = span
-        .get("line_end")
-        .and_then(Value::as_u64)
-        .map_or(start, |end| (end as usize).max(start));
-
     let code = message
         .get("code")
         .and_then(|code| code.get("code"))
@@ -558,6 +590,36 @@ fn cargo_diagnostic(value: &Value) -> Option<Parsed> {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_string();
+
+    // A driver or linker failure arrives without spans. The row still carries
+    // the only error of the run, so it is reported at a placeholder location
+    // instead of being dropped.
+    let span = message
+        .get("spans")
+        .and_then(Value::as_array)
+        .and_then(|spans| {
+            spans
+                .iter()
+                .find(|span| span.get("is_primary").and_then(Value::as_bool) == Some(true))
+                .or_else(|| spans.first())
+        });
+    let Some(span) = span else {
+        return Some(Parsed {
+            file: "-".to_string(),
+            start: 0,
+            end: 0,
+            severity,
+            code,
+            message: text,
+        });
+    };
+
+    let file = span.get("file_name")?.as_str()?.to_string();
+    let start = span.get("line_start")?.as_u64()? as usize;
+    let end = span
+        .get("line_end")
+        .and_then(Value::as_u64)
+        .map_or(start, |end| (end as usize).max(start));
 
     Some(Parsed {
         file,
@@ -576,7 +638,9 @@ fn generic_diagnostic(line: &str) -> Option<Parsed> {
     let severity = match base {
         "error" => Severity::Error,
         "warning" => Severity::Warning,
-        "note" | "help" => Severity::Note,
+        "note" => Severity::Note,
+        // `help` points at a fix, not at a problem; rendering it as a row
+        // would invent a diagnostic the checker did not report.
         _ => return None,
     };
     Some(Parsed {
@@ -640,6 +704,22 @@ fn bare_severity(line: &str) -> bool {
     };
     let base = token.split('[').next().unwrap_or(token);
     matches!(base, "error" | "warning" | "note" | "help" | "failure-note")
+}
+
+/// javac ends a run with a bare count such as `1 error` or `2 warnings`. That
+/// line summarizes the run; it is not part of the last diagnostic's message.
+fn summary_line(line: &str) -> bool {
+    let mut words = line.split_whitespace();
+    let Some(count) = words.next() else {
+        return false;
+    };
+    if !count.bytes().all(|byte| byte.is_ascii_digit()) {
+        return false;
+    }
+    matches!(
+        words.next(),
+        Some("error" | "errors" | "warning" | "warnings")
+    ) && words.next().is_none()
 }
 
 /// ANSI SGR sequences have no place in agent output. Tools are told not to
