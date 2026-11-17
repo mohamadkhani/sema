@@ -80,6 +80,21 @@ fn codec_stdin_cwd(args: &[&str], yaml: &str, cwd: &Path) -> Run {
     }
 }
 
+/// Same as `codec`, with a chosen working directory. `.codec.toml` discovery
+/// starts at the current directory, so tests that use a config need this.
+fn codec_in(args: &[&str], cwd: &Path) -> Run {
+    let out = Command::new(env!("CARGO_BIN_EXE_codec"))
+        .args(args)
+        .current_dir(cwd)
+        .output()
+        .expect("failed to run codec");
+    Run {
+        code: out.status.code().expect("killed by signal"),
+        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
+        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+    }
+}
+
 /// A unique directory under the system temp dir, removed on drop.
 struct TempDir {
     path: PathBuf,
@@ -115,6 +130,9 @@ impl TempDir {
 
     fn write_bytes(&self, name: &str, content: &[u8]) -> PathBuf {
         let target = self.path.join(name);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).expect("temp parent dir");
+        }
         std::fs::write(&target, content).expect("write temp file");
         target
     }
@@ -128,6 +146,18 @@ impl Drop for TempDir {
 
 fn read(path: &Path) -> String {
     std::fs::read_to_string(path).expect("read temp file")
+}
+
+/// A temp project whose Rust check prints one generic diagnostic for
+/// `src/a.rs`. The command runs from the project root, as configured checks do.
+fn generic_check_project(tag: &str) -> TempDir {
+    let dir = TempDir::new(tag);
+    dir.write(
+        ".codec.toml",
+        "[rust]\ncheck = \"echo 'src/a.rs:2:5: error: boom'\"\n",
+    );
+    dir.write("src/a.rs", "fn main() {}\n");
+    dir
 }
 
 /// The declaration hash `show` prints, used to pin an `apply` target.
@@ -2015,4 +2045,798 @@ fn apply_replacing_with_the_shown_body_is_idempotent() {
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(read(&file), original, "a copied body changed indentation");
+}
+
+#[test]
+fn check_parse_only_reports_syntax_errors() {
+    let run = codec(&["check", "--parse-only", "fixtures/broken.rs"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.stdout
+            .contains("fixtures/broken.rs:5-7 error parse syntax error"),
+        "{}",
+        run.stdout
+    );
+    assert_eq!(
+        run.stdout
+            .lines()
+            .filter(|line| line.starts_with("fixtures/broken.rs:"))
+            .count(),
+        1,
+        "{}",
+        run.stdout
+    );
+    // A syntax check reports rows; it is not a `find` scan with a footer.
+    assert!(!run.stdout.contains("!errors"), "{}", run.stdout);
+}
+
+#[test]
+fn check_parse_only_clean_file_is_silent() {
+    let run = codec(&["check", "--parse-only", "fixtures/point.rs"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+}
+
+#[test]
+fn check_reports_generic_diagnostics() {
+    let dir = generic_check_project("check-generic");
+    let run = codec_in(&["check", "src/a.rs"], &dir.path);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.stdout, "src/a.rs:2-2 error - boom\n");
+}
+
+#[test]
+fn check_parses_cargo_json() {
+    let available = Command::new("cargo")
+        .arg("--version")
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if !available {
+        eprintln!("skipping: cargo is unavailable");
+        return;
+    }
+
+    let dir = TempDir::new("check-cargo-json");
+    dir.write(
+        ".codec.toml",
+        "[rust]\ncheck = \"cargo check --quiet --message-format=json\"\n",
+    );
+    dir.write(
+        "Cargo.toml",
+        "[package]\nname = \"codec-check-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+    );
+    dir.write(
+        "src/main.rs",
+        "fn main() {\n    let _x: u32 = \"nope\";\n}\n",
+    );
+
+    let run = codec_in(&["check", "src/main.rs"], &dir.path);
+    assert_eq!(
+        run.code, 0,
+        "stderr: {}\nstdout: {}",
+        run.stderr, run.stdout
+    );
+    assert!(run.stdout.contains("error E0308"), "{}", run.stdout);
+    assert!(run.stdout.contains("mismatched types"), "{}", run.stdout);
+    // The raw JSON envelope, including `rendered`, never reaches the row.
+    assert!(!run.stdout.contains("\"rendered\""), "{}", run.stdout);
+}
+
+#[test]
+fn check_missing_command_exits_two() {
+    let dir = TempDir::new("check-missing-command");
+    dir.write(".codec.toml", "[rust]\nformat = \"rustfmt\"\n");
+    dir.write("src/a.rs", "fn main() {}\n");
+
+    let run = codec_in(&["check", "src/a.rs"], &dir.path);
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(run.stderr.contains("rust"), "{}", run.stderr);
+    assert!(run.stderr.contains(".codec.toml"), "{}", run.stderr);
+}
+
+#[test]
+fn check_missing_tool_exits_two() {
+    let dir = TempDir::new("check-missing-tool");
+    dir.write(
+        ".codec.toml",
+        "[rust]\ncheck = \"codec-no-such-tool-xyz\"\n",
+    );
+    dir.write("src/a.rs", "fn main() {}\n");
+
+    let run = codec_in(&["check", "src/a.rs"], &dir.path);
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(
+        run.stderr.contains("codec-no-such-tool-xyz"),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains(".codec.toml"), "{}", run.stderr);
+    assert!(!run.stderr.contains("panicked"), "{}", run.stderr);
+}
+
+#[test]
+fn check_filters_to_requested_paths() {
+    let dir = TempDir::new("check-filtered");
+    dir.write(
+        ".codec.toml",
+        "[rust]\ncheck = \"echo 'src/other.rs:1:1: error: elsewhere'\"\n",
+    );
+    dir.write("src/a.rs", "fn main() {}\n");
+
+    let run = codec_in(&["check", "src/a.rs"], &dir.path);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.stdout
+            .contains("!filtered: 1 diagnostic(s) outside the requested paths"),
+        "{}",
+        run.stdout
+    );
+    assert!(!run.stdout.contains("src/other.rs:"), "{}", run.stdout);
+}
+
+#[test]
+fn check_rejects_missing_path_and_unsupported_file() {
+    let dir = TempDir::new("check-bad-paths");
+
+    let missing = codec_in(&["check", "nope.rs"], &dir.path);
+    assert_eq!(missing.code, 1, "{}", missing.stderr);
+    assert!(
+        missing.stderr.contains("no such path"),
+        "{}",
+        missing.stderr
+    );
+
+    dir.write("notes.txt", "hello\n");
+    let unsupported = codec_in(&["check", "notes.txt"], &dir.path);
+    assert_eq!(unsupported.code, 2, "{}", unsupported.stderr);
+    assert!(
+        unsupported.stderr.contains("unsupported file type"),
+        "{}",
+        unsupported.stderr
+    );
+}
+
+#[test]
+fn check_no_config_exits_two() {
+    let dir = TempDir::new("check-no-config");
+    dir.write("src/a.rs", "fn main() {}\n");
+
+    let run = codec_in(&["check", "src/a.rs"], &dir.path);
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(
+        run.stderr.contains("no .codec.toml found"),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains("--parse-only"), "{}", run.stderr);
+}
+
+#[test]
+fn check_is_deterministic() {
+    let dir = generic_check_project("check-deterministic");
+    let first = codec_in(&["check", "src/a.rs"], &dir.path);
+    let second = codec_in(&["check", "src/a.rs"], &dir.path);
+    assert_eq!(first.code, 0, "{}", first.stderr);
+    assert_eq!(second.code, 0, "{}", second.stderr);
+    assert_eq!(first.stdout, second.stdout);
+    assert_eq!(first.stderr, second.stderr);
+}
+
+#[test]
+fn check_unknown_config_key_exits_two() {
+    let dir = TempDir::new("check-unknown-key");
+    dir.write(".codec.toml", "[rust]\nchek = \"cargo check\"\n");
+    dir.write("src/a.rs", "fn main() {}\n");
+
+    let run = codec_in(&["check", "src/a.rs"], &dir.path);
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(run.stderr.contains(".codec.toml"), "{}", run.stderr);
+    assert!(run.stderr.contains("unknown field"), "{}", run.stderr);
+}
+
+/// A `.codec.toml` whose Rust check reports one error when the target contains
+/// `BAD`, and no diagnostics otherwise. The `\n` is a TOML escape, so the
+/// command handed to `sh -c` contains the newline that `printf` prints.
+const BAD_CHECK: &str = "[rust]\ncheck = \"grep -q BAD {file} && printf '%s:1:1: error: bad code\\n' {file} || true\"\n";
+
+/// A small Rust file whose `target` function is easy to replace.
+fn verify_target(dir: &TempDir) -> PathBuf {
+    dir.write("lib.rs", "fn target() -> i32 {\n    1\n}\n")
+}
+
+#[test]
+fn apply_uses_the_configured_formatter() {
+    let dir = TempDir::new("configured-formatter");
+    dir.write(
+        ".codec.toml",
+        "[rust]\nformat = \"sed 's/PLACEHOLDER/REPLACED/'\"\n",
+    );
+    let file = verify_target(&dir);
+    let hash = symbol_hash(&file, "target");
+    let body = "fn target() -> i32 {\n    let PLACEHOLDER = 1;\n    PLACEHOLDER\n}\n";
+    let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
+
+    let run = codec_stdin(&["apply", "-"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let written = read(&file);
+    assert!(!written.contains("PLACEHOLDER"), "{written}");
+    assert!(written.contains("let REPLACED = 1;"), "{written}");
+    assert!(written.contains("    REPLACED\n"), "{written}");
+}
+
+#[test]
+fn apply_missing_configured_formatter_exits_two() {
+    let dir = TempDir::new("configured-formatter-missing");
+    dir.write(
+        ".codec.toml",
+        "[rust]\nformat = \"codec-no-such-formatter-xyz\"\n",
+    );
+    let file = verify_target(&dir);
+    let original = read(&file);
+    let hash = symbol_hash(&file, "target");
+    let body = "fn target() -> i32 {\n    2\n}\n";
+    let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
+
+    let run = codec_stdin(&["apply", "-"], &yaml);
+
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(
+        run.stderr.contains("codec-no-such-formatter-xyz"),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains(".codec.toml"), "{}", run.stderr);
+    assert!(run.stderr.contains("was not found"), "{}", run.stderr);
+    assert_eq!(read(&file), original);
+}
+
+#[test]
+fn apply_verify_rolls_back_on_check_error() {
+    let dir = TempDir::new("verify-error");
+    dir.write(".codec.toml", BAD_CHECK);
+    let file = verify_target(&dir);
+    let original = read(&file);
+    let hash = symbol_hash(&file, "target");
+    let body = "fn target() -> i32 {\n    let BAD = 1;\n    BAD\n}\n";
+    let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
+
+    let run = codec_stdin(&["apply", "-", "--verify"], &yaml);
+
+    assert_eq!(
+        run.code, 7,
+        "stdout: {}\nstderr: {}",
+        run.stdout, run.stderr
+    );
+    assert_eq!(read(&file), original, "the file was not restored");
+    assert!(run.stdout.contains("--- "), "{}", run.stdout);
+    assert!(run.stdout.contains("+++ "), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("lib.rs:1-1 error - bad code"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout
+            .contains("!verify-failed: 1 error(s); rolled back 1 file(s)"),
+        "{}",
+        run.stdout
+    );
+    assert!(!run.stdout.contains("applied "), "{}", run.stdout);
+    assert!(run.stderr.is_empty(), "{}", run.stderr);
+}
+
+#[test]
+fn apply_verify_accepts_a_clean_edit() {
+    let dir = TempDir::new("verify-clean");
+    dir.write(".codec.toml", BAD_CHECK);
+    let file = verify_target(&dir);
+    let original = read(&file);
+    let hash = symbol_hash(&file, "target");
+    let body = "fn target() -> i32 {\n    let GOOD = 1;\n    GOOD\n}\n";
+    let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
+
+    let run = codec_stdin(&["apply", "-", "--verify"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_ne!(read(&file), original);
+    assert!(run.stdout.contains("--- "), "{}", run.stdout);
+    assert!(run.stdout.contains("+++ "), "{}", run.stdout);
+    assert!(run.stdout.contains("applied "), "{}", run.stdout);
+    assert!(
+        run.stdout
+            .contains("!verified: 0 diagnostic(s), 0 error(s)"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn apply_verify_reports_warnings_without_rollback() {
+    let dir = TempDir::new("verify-warning");
+    dir.write(
+        ".codec.toml",
+        "[rust]\ncheck = \"printf '%s:1:1: warning: beware\\n' {file}\"\n",
+    );
+    let file = verify_target(&dir);
+    let original = read(&file);
+    let hash = symbol_hash(&file, "target");
+    let body = "fn target() -> i32 {\n    2\n}\n";
+    let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
+
+    let run = codec_stdin(&["apply", "-", "--verify"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_ne!(read(&file), original);
+    assert!(
+        run.stdout.contains("lib.rs:1-1 warning - beware"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout
+            .contains("!verified: 1 diagnostic(s), 0 error(s)"),
+        "{}",
+        run.stdout
+    );
+    assert!(!run.stdout.contains("!verify-failed"), "{}", run.stdout);
+}
+
+#[test]
+fn apply_verify_requires_a_check_command() {
+    let dir = TempDir::new("verify-no-check");
+    dir.write(
+        ".codec.toml",
+        "[rust]\nformat = \"rustfmt --edition 2024 --emit stdout\"\n",
+    );
+    let file = verify_target(&dir);
+    let original = read(&file);
+    let hash = symbol_hash(&file, "target");
+    let body = "fn target() -> i32 {\n    2\n}\n";
+    let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
+
+    let run = codec_stdin(&["apply", "-", "--verify"], &yaml);
+
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(run.stderr.contains("no check command"), "{}", run.stderr);
+    assert!(run.stderr.contains(".codec.toml"), "{}", run.stderr);
+    assert_eq!(read(&file), original);
+}
+
+#[test]
+fn apply_verify_rejects_dry_run() {
+    let dir = TempDir::new("verify-dry-run");
+    let file = verify_target(&dir);
+    let original = read(&file);
+    let hash = symbol_hash(&file, "target");
+    let body = "fn target() -> i32 {\n    2\n}\n";
+    let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
+
+    let run = codec_stdin(&["apply", "-", "--dry-run", "--verify"], &yaml);
+
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(run.stderr.contains("--dry-run"), "{}", run.stderr);
+    assert!(run.stderr.contains("--verify"), "{}", run.stderr);
+    assert_eq!(read(&file), original);
+}
+
+#[test]
+fn apply_verify_missing_tool_rolls_back() {
+    let dir = TempDir::new("verify-missing-tool");
+    dir.write(
+        ".codec.toml",
+        "[rust]\ncheck = \"codec-no-such-checker-xyz\"\n",
+    );
+    let file = verify_target(&dir);
+    let original = read(&file);
+    let hash = symbol_hash(&file, "target");
+    let body = "fn target() -> i32 {\n    2\n}\n";
+    let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
+
+    let run = codec_stdin(&["apply", "-", "--verify"], &yaml);
+
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(
+        run.stderr.contains("codec-no-such-checker-xyz"),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains(".codec.toml"), "{}", run.stderr);
+    assert!(
+        run.stderr.contains("rolled back 1 file(s)"),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(read(&file), original);
+}
+
+#[test]
+fn apply_verify_rolls_back_all_files() {
+    let dir = TempDir::new("verify-all-files");
+    dir.write(".codec.toml", BAD_CHECK);
+    let bad = verify_target(&dir);
+    let good = dir.write("other.rs", "fn other() -> i32 {\n    1\n}\n");
+    let bad_original = read(&bad);
+    let good_original = read(&good);
+    let yaml = transaction(&[
+        op_yaml(
+            "replace",
+            &bad,
+            "target",
+            &symbol_hash(&bad, "target"),
+            Some("fn target() -> i32 {\n    let BAD = 1;\n    BAD\n}\n"),
+            None,
+        ),
+        op_yaml(
+            "replace",
+            &good,
+            "other",
+            &symbol_hash(&good, "other"),
+            Some("fn other() -> i32 {\n    2\n}\n"),
+            None,
+        ),
+    ]);
+
+    let run = codec_stdin(&["apply", "-", "--verify"], &yaml);
+
+    assert_eq!(
+        run.code, 7,
+        "stdout: {}\nstderr: {}",
+        run.stdout, run.stderr
+    );
+    assert_eq!(read(&bad), bad_original, "bad.rs was not restored");
+    assert_eq!(read(&good), good_original, "other.rs was not restored");
+    assert_eq!(run.stdout.matches("--- ").count(), 2, "{}", run.stdout);
+    assert!(
+        run.stdout
+            .contains("!verify-failed: 1 error(s); rolled back 2 file(s)"),
+        "{}",
+        run.stdout
+    );
+}
+
+/// Whether `cargo` can run here. Cargo-backed tests skip when it cannot.
+fn cargo_available() -> bool {
+    Command::new("cargo")
+        .arg("--version")
+        .output()
+        .is_ok_and(|out| out.status.success())
+}
+
+/// A Cargo workspace whose member carries its own `.codec.toml`. Cargo reports
+/// the member's files relative to the workspace root, above the config.
+fn workspace_project(tag: &str) -> TempDir {
+    let dir = TempDir::new(tag);
+    dir.write(
+        "Cargo.toml",
+        "[workspace]\nmembers = [\"member\"]\nresolver = \"2\"\n",
+    );
+    dir.write(
+        "member/Cargo.toml",
+        "[package]\nname = \"codec-check-member\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+    );
+    dir.write(
+        "member/.codec.toml",
+        "[rust]\ncheck = \"cargo check --quiet --message-format=json\"\n",
+    );
+    dir.write(
+        "member/src/main.rs",
+        "fn helper() -> i32 {\n    1\n}\n\nfn main() {\n    let _x: u32 = helper();\n}\n",
+    );
+    dir
+}
+
+#[test]
+fn check_resolves_a_workspace_member_path() {
+    if !cargo_available() {
+        eprintln!("skipping: cargo is unavailable");
+        return;
+    }
+
+    let dir = workspace_project("check-workspace");
+    let member = dir.path.join("member");
+    dir.write(
+        "member/src/main.rs",
+        "fn main() {\n    let _x: u32 = \"nope\";\n}\n",
+    );
+
+    let run = codec_in(&["check", "src/main.rs"], &member);
+
+    assert_eq!(
+        run.code, 0,
+        "stderr: {}\nstdout: {}",
+        run.stderr, run.stdout
+    );
+    let rows: Vec<&str> = run
+        .stdout
+        .lines()
+        .filter(|line| line.starts_with("src/main.rs:"))
+        .collect();
+    assert_eq!(rows.len(), 1, "{}", run.stdout);
+    assert!(rows[0].contains("error E0308"), "{}", run.stdout);
+    assert!(!run.stdout.contains("!filtered"), "{}", run.stdout);
+}
+
+#[test]
+fn apply_verify_rolls_back_a_workspace_member_error() {
+    if !cargo_available() {
+        eprintln!("skipping: cargo is unavailable");
+        return;
+    }
+
+    let dir = workspace_project("verify-workspace");
+    let member = dir.path.join("member");
+    let file = member.join("src/main.rs");
+    let original = read(&file);
+    let hash = symbol_hash(&file, "helper");
+    let body = "fn helper() -> i32 {\n    \"nope\"\n}\n";
+    let yaml = transaction(&[op_yaml("replace", &file, "helper", &hash, Some(body), None)]);
+
+    let run = codec_stdin_cwd(&["apply", "-", "--verify"], &yaml, &member);
+
+    assert_eq!(
+        run.code, 7,
+        "stdout: {}\nstderr: {}",
+        run.stdout, run.stderr
+    );
+    assert_eq!(read(&file), original, "the file was not restored");
+    assert!(run.stdout.contains("error E0308"), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("!verify-failed:") && run.stdout.contains("rolled back 1 file(s)"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn apply_verify_outside_any_project_exits_two() {
+    // The caller's directory is the repository root, which has its own
+    // `.codec.toml`; the target lives outside any project.
+    let dir = TempDir::new("verify-no-project");
+    let file = verify_target(&dir);
+    let original = read(&file);
+    let hash = symbol_hash(&file, "target");
+    let body = "fn target() -> i32 {\n    2\n}\n";
+    let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
+
+    let run = codec_stdin(&["apply", "-", "--verify"], &yaml);
+
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(
+        run.stderr.contains("no .codec.toml found from"),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains("--parse-only"), "{}", run.stderr);
+    assert_eq!(read(&file), original, "the file was written");
+}
+
+/// A check that reports one warning and exits non-zero: a broken check, not a
+/// successful run with warnings.
+const WARNING_FAILING_CHECK: &str =
+    "[rust]\ncheck = \"printf '%s:1:1: warning: beware\\n' {file}; exit 3\"\n";
+
+#[test]
+fn check_nonzero_exit_with_only_warnings_exits_two() {
+    let dir = TempDir::new("check-warning-exit");
+    dir.write(".codec.toml", WARNING_FAILING_CHECK);
+    dir.write("src/a.rs", "fn main() {}\n");
+
+    let run = codec_in(&["check", "src/a.rs"], &dir.path);
+
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+    assert!(
+        run.stderr.contains("exited with exit status: 3"),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains("beware"), "{}", run.stderr);
+}
+
+#[test]
+fn apply_verify_rolls_back_a_broken_check_exit() {
+    let dir = TempDir::new("verify-warning-exit");
+    dir.write(".codec.toml", WARNING_FAILING_CHECK);
+    let file = verify_target(&dir);
+    let original = read(&file);
+    let hash = symbol_hash(&file, "target");
+    let body = "fn target() -> i32 {\n    2\n}\n";
+    let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
+
+    let run = codec_stdin(&["apply", "-", "--verify"], &yaml);
+
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert_eq!(read(&file), original, "the file was not restored");
+    assert!(
+        run.stderr.contains("rolled back 1 file(s)"),
+        "{}",
+        run.stderr
+    );
+}
+
+#[test]
+fn apply_verify_summary_counts_filtered_rows() {
+    let dir = TempDir::new("verify-filtered");
+    dir.write(
+        ".codec.toml",
+        "[rust]\ncheck = \"printf '%s:1:1: warning: beware\\n' {file}; printf 'src/other.rs:1:1: error: elsewhere\\n'\"\n",
+    );
+    let file = verify_target(&dir);
+    let original = read(&file);
+    let hash = symbol_hash(&file, "target");
+    let body = "fn target() -> i32 {\n    2\n}\n";
+    let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
+
+    let run = codec_stdin(&["apply", "-", "--verify"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_ne!(read(&file), original);
+    assert!(
+        run.stdout
+            .contains("!verified: 1 diagnostic(s), 0 error(s); 1 filtered"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout
+            .contains("!filtered: 1 diagnostic(s) outside the requested paths"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn apply_formats_a_large_file_without_deadlock() {
+    let dir = TempDir::new("formatter-large-file");
+    dir.write(".codec.toml", "[rust]\nformat = \"cat\"\n");
+    let mut text = String::from("fn target() -> i32 {\n    1\n}\n");
+    for _ in 0..60_000 {
+        text.push_str("// padding padding padding padding\n");
+    }
+    assert!(text.len() > 1_000_000, "the fixture must exceed 1 MB");
+    let file = dir.write("lib.rs", &text);
+    let hash = symbol_hash(&file, "target");
+    let body = "fn target() -> i32 {\n    2\n}\n";
+    let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
+
+    let run = codec_stdin(&["apply", "-"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let written = read(&file);
+    assert!(written.contains("    2\n"), "the edit was not applied");
+    assert!(written.len() > 1_000_000, "the padding was truncated");
+}
+
+/// A check that changes the file after the transaction wrote it, then reports
+/// an error. Rollback must not overwrite the checker's change.
+const APPENDING_CHECK: &str =
+    "[rust]\ncheck = \"printf '// changed\\n' >> {file}; printf '%s:1:1: error: bad\\n' {file}\"\n";
+
+#[test]
+fn apply_verify_does_not_overwrite_a_file_changed_by_the_checker() {
+    let dir = TempDir::new("verify-concurrent-change");
+    dir.write(".codec.toml", APPENDING_CHECK);
+    let file = verify_target(&dir);
+    let original = read(&file);
+    let hash = symbol_hash(&file, "target");
+    let body = "fn target() -> i32 {\n    2\n}\n";
+    let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
+
+    let run = codec_stdin(&["apply", "-", "--verify"], &yaml);
+
+    assert_eq!(
+        run.code, 6,
+        "stdout: {}\nstderr: {}",
+        run.stdout, run.stderr
+    );
+    let current = read(&file);
+    assert_ne!(current, original);
+    assert!(
+        current.ends_with("// changed\n"),
+        "the checker's change was lost: {current}"
+    );
+    assert!(
+        run.stderr.contains("changed during rollback; not restored"),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains("lib.rs"), "{}", run.stderr);
+}
+
+/// A cargo diagnostic without spans, as a linker failure arrives.
+const SPANLESS_CHECK: &str = r#"[rust]
+check = "echo '{\"reason\":\"compiler-message\",\"message\":{\"level\":\"error\",\"message\":\"link failed\",\"spans\":[],\"code\":null}}'"
+"#;
+
+#[test]
+fn check_reports_a_spanless_cargo_error() {
+    let dir = TempDir::new("check-spanless");
+    dir.write(".codec.toml", SPANLESS_CHECK);
+    dir.write("src/a.rs", "fn main() {}\n");
+
+    let run = codec_in(&["check", "src/a.rs"], &dir.path);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.stdout, "-:0-0 error - link failed\n");
+}
+
+#[test]
+fn apply_verify_rolls_back_a_spanless_error() {
+    let dir = TempDir::new("verify-spanless");
+    dir.write(".codec.toml", SPANLESS_CHECK);
+    let file = verify_target(&dir);
+    let original = read(&file);
+    let hash = symbol_hash(&file, "target");
+    let body = "fn target() -> i32 {\n    2\n}\n";
+    let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
+
+    let run = codec_stdin(&["apply", "-", "--verify"], &yaml);
+
+    assert_eq!(run.code, 7, "{}", run.stderr);
+    assert!(
+        run.stdout.contains("-:0-0 error - link failed"),
+        "{}",
+        run.stdout
+    );
+    assert_eq!(read(&file), original, "the file was not restored");
+}
+
+#[test]
+fn check_without_paths_exits_two() {
+    let run = codec(&["check"]);
+
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(run.stderr.contains("no paths given"), "{}", run.stderr);
+}
+
+#[test]
+fn check_ignores_javac_summary_and_help_lines() {
+    let dir = TempDir::new("check-javac-summary");
+    dir.write(
+        ".codec.toml",
+        "[rust]\ncheck = \"printf 'src/a.rs:2:5: error[E0308]: mismatched\\n'; printf '    expected u32\\n'; printf '1 error\\n'; printf 'src/a.rs:3:1: help: try this\\n'\"\n",
+    );
+    dir.write("src/a.rs", "fn main() {}\n");
+
+    let run = codec_in(&["check", "src/a.rs"], &dir.path);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.stdout.lines().count(), 1, "{}", run.stdout);
+    assert!(
+        run.stdout
+            .starts_with("src/a.rs:2-2 error E0308 mismatched expected u32"),
+        "{}",
+        run.stdout
+    );
+    assert!(!run.stdout.contains("1 error"), "{}", run.stdout);
+}
+
+#[test]
+fn check_quotes_a_path_with_a_space() {
+    let dir = TempDir::new("check-space-path");
+    dir.write(
+        ".codec.toml",
+        "[rust]\ncheck = \"printf '%s:1:1: error: boom\\n' {file}\"\n",
+    );
+    dir.write("with space/a.rs", "fn main() {}\n");
+
+    let run = codec_in(&["check", "with space/a.rs"], &dir.path);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.stdout.contains("with space/a.rs:1-1 error - boom"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn check_directory_argument_finds_the_config() {
+    let dir = generic_check_project("check-directory");
+
+    let run = codec_in(&["check", "src"], &dir.path);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(run.stdout, "src/a.rs:2-2 error - boom\n");
 }

@@ -7,9 +7,10 @@ gives it the declaration skeleton instead: names, signatures, line ranges, and a
 stable symbol path it can address later. The output is line-oriented and meant
 for a model, not for a human, though `--pretty` is there when you want to look.
 
-**Scope: read and edit.** `outline`, `tree`, `show` and `find` read structure;
-`apply` writes it back through byte ranges inside a transaction. The bet is
-that addressing code by symbol is cheaper and safer than grep-and-rewrite.
+**Scope: read, edit, verify.** `outline`, `tree`, `show` and `find` read
+structure; `apply` writes it back through byte ranges inside a transaction;
+`check` turns compiler output into rows. The bet is that addressing code by
+symbol is cheaper and safer than grep-and-rewrite.
 
 ## Build
 
@@ -44,7 +45,8 @@ codec tree [PATH] [--depth N] [--kind method,field,...]
 codec show <file>::<symbol>[:LINE] [--sig] [--context N]
 codec show --in <file> <symbol> [--sig] [--context N]
 codec find '<pattern>' [--in PATH] [--lang java|rust] [--limit N]
-codec apply [FILE] [--dry-run] [--no-fmt]
+codec apply [FILE] [--dry-run] [--verify] [--no-fmt]
+codec check [--parse-only] <path...>
 ```
 
 Global flag: `--pretty` adds indentation hints, full symbol paths, and line
@@ -231,15 +233,68 @@ meanwhile. Writes go through a temporary file and a rename; a failure restores
 files already written and exits 6.
 
 `--dry-run` prints a unified diff and writes nothing. Formatting runs by
-default: `rustfmt` for Rust with the nearest `rustfmt.toml`, `clang-format` for
-Java with the nearest `.clang-format` or a built-in 4-space style. A missing
+default: a `format` command from `.codec.toml` if one is configured, otherwise
+`rustfmt` for Rust with the nearest `rustfmt.toml`, or `clang-format` for Java
+with the nearest `.clang-format` or a built-in 4-space style. A missing
 formatter is a usage error (exit 2); `--no-fmt` skips formatting and its
 requirements.
+
+`--verify` runs the configured check after writing, prints the diff and the
+diagnostics, and rolls every file back if any diagnostic is an error (exit 7).
+Warnings and notes keep the edit. It needs a `check` command and cannot be
+combined with `--dry-run`. A file changed by another process during the check
+is not overwritten on rollback; `apply` exits 6 and names it.
 
 Known limits: a Java field declared as `String name, label;` cannot be edited
 one declarator at a time (exit 2); edit the declaration as a whole. Higher-level
 ops such as `add_method` do not exist yet; when added they expand to these six.
 No op resolves names across files.
+
+### check
+
+```sh
+$ codec check --parse-only fixtures/broken.rs
+fixtures/broken.rs:5-7 error parse syntax error
+$ codec check src
+src/main.rs:1-1 error E0308 mismatched types
+```
+
+Each row is `path:start-end severity code message`. `--parse-only` walks the
+tree-sitter tree and needs no project setup. Without it, the language's `check`
+command from `.codec.toml` runs, and its cargo JSON or
+`path:line[:col]: severity: message` output becomes rows. Raw compiler text,
+source snippets, and box drawing never reach stdout.
+
+Rows are limited to the requested files; `!filtered: N` counts diagnostics
+outside them. Paths are resolved against the config directory, the current
+directory, and a unique suffix among the requested files, so a cargo workspace
+member works. A diagnostic with no location is printed as `-:0-0`. Exit 0
+means the check ran, not that it was clean: errors are rows. Exit 2 means the
+configuration or the tool failed, including a non-zero exit with no error row.
+Configured diagnostics are printed relative to the `.codec.toml` directory.
+
+`apply --verify` calls the same check after writing, so the diff and the
+diagnostics arrive together and a failed verification restores the original
+files.
+
+## Configuration
+
+`.codec.toml` names the per-language commands. Discovery walks up from the
+target file (or the first requested path) to the filesystem root:
+
+```toml
+[rust]
+check = "cargo check --quiet --message-format=json"
+format = "rustfmt --edition 2024 --emit stdout"
+```
+
+`check` runs from the config's directory; the command may use `{file}` to run
+once per file. `format` reads the new content on stdin, writes the formatted
+content on stdout, runs from the target's directory, and may use `{file}`.
+Both are optional; without `format`, the built-in formatter path is used. A
+missing command or tool is a usage error (exit 2). This repository's own
+`.codec.toml` is the example above. Java has no check command here, so use
+`--parse-only` for Java files.
 
 ## Handles
 
@@ -280,10 +335,12 @@ These are part of the interface; an agent branches on them.
 | 4 | edited text does not parse; nothing was written |
 | 5 | stale hash, or a target that changed or cannot be resolved |
 | 6 | cannot write the result |
+| 7 | verification found errors; the transaction was rolled back |
 
 `find` returns 0 when it finds nothing, and it never returns 3: it still prints
 the shapes it found and marks a degraded scan with `!errors`, `!skipped` or
-`!files` (see above).
+`!files` (see above). `check` returns 0 whenever it ran; error diagnostics are
+rows, not an exit code.
 
 ## Measured cost
 
@@ -321,6 +378,13 @@ against 566, so small files see no saving. Applying to the 180 KB file takes
 36-39 ms without formatting and 116-118 ms with `rustfmt`; the fixture takes
 1 ms and 12 ms.
 
+`check` replaces compiler prose with rows. For a type error, `cargo check`
+prints 416 bytes including the source snippet and box drawing; codec prints one
+45-byte row, 9x smaller. `check src` on this repository takes 0.47 s warm with
+cargo JSON and 0.02 s with `--parse-only`. `apply --verify` adds the check's
+cost: about 2 ms for a shell check and about 0.45 s when the check is
+`cargo check`.
+
 ## Design rules
 
 - **Text is the source of truth.** The tree supplies addresses and ranges; it
@@ -340,7 +404,7 @@ against 566, so small files see no saving. Applying to the 180 KB file takes
 | M0.5 (done) | `tree`: project skeleton, parallel parse, gitignore |
 | M1 (done) | `find` structural patterns, built on `ast_grep_core` |
 | M2 (done) | `apply`: atomic ops over byte ranges, hash-pinned, parse-validated, reformatted |
-| M3 | `check` / `fmt` integration, diagnostics as structured data |
+| M3 (done) | `check`: structured diagnostics; `apply --verify` rolls back on errors |
 | M4 | `refs` with `exact` / `guess` labels, then `callers` and `callees` |
 | M5 | agent loop: budgets, structural compaction, replayable traces |
 | M6 | benchmark against `str_replace` and `apply_patch` |

@@ -1,4 +1,6 @@
 mod apply;
+mod check;
+mod config;
 mod fail;
 mod find;
 mod handle;
@@ -104,6 +106,15 @@ enum Cmd {
         limit: Option<usize>,
     },
 
+    /// Run the configured check, or a tree-sitter syntax check with --parse-only.
+    Check {
+        /// Files or directories to check.
+        paths: Vec<PathBuf>,
+        /// Report tree-sitter syntax errors without reading .codec.toml.
+        #[arg(long)]
+        parse_only: bool,
+    },
+
     /// Apply a YAML transaction of structural edits as one atomic change.
     Apply {
         /// Transaction file; `-` reads stdin.
@@ -115,6 +126,9 @@ enum Cmd {
         /// Skip the language formatter.
         #[arg(long)]
         no_fmt: bool,
+        /// Run the configured check after writing and roll back on errors.
+        #[arg(long)]
+        verify: bool,
     },
 }
 
@@ -151,17 +165,23 @@ fn main() -> ExitCode {
             lang,
             limit,
         } => find::run(&pattern, &in_path, lang, limit, cli.pretty),
+        Cmd::Check { paths, parse_only } => check::run(&paths, parse_only),
         Cmd::Apply {
             path,
             dry_run,
             no_fmt,
-        } => apply::run(&path, dry_run, no_fmt),
+            verify,
+        } => apply::run(&path, dry_run, no_fmt, verify),
     };
 
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("{err}");
+            // `apply --verify` reports on stdout; an empty message would print
+            // a stray blank line on stderr.
+            if !err.msg.is_empty() {
+                eprintln!("{err}");
+            }
             ExitCode::from(err.code as u8)
         }
     }

@@ -13,19 +13,29 @@
 //! insert spaces into the literal value; the formatter then normalizes the
 //! surrounding code, and with `--no-fmt` the content is correct but its
 //! indentation may be flat.
+//!
+//! Formatting uses the command `format` from the nearest `.codec.toml` when
+//! one is configured for the file's language; otherwise the built-in
+//! `rustfmt` / `clang-format` path runs. A configured formatter reads the new
+//! file content on stdin and writes the formatted content on stdout. It runs
+//! through `sh -c` in the target file's directory, and `{file}` in the command
+//! is replaced by the shell-quoted path to the target.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread::JoinHandle;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Deserializer};
 use tree_sitter::Node;
 
-use crate::fail::{CONFLICT, Failure, INVALID, IO, PARSE, Result};
+use crate::check;
+use crate::config;
+use crate::fail::{CONFLICT, Failure, INVALID, IO, PARSE, Result, VERIFY};
 use crate::handle;
 use crate::lang::{Lang, Role};
 use crate::source::{self, Source};
@@ -119,7 +129,13 @@ struct Edit {
     op: usize,
 }
 
-pub fn run(path: &Path, dry_run: bool, no_fmt: bool) -> Result<()> {
+pub fn run(path: &Path, dry_run: bool, no_fmt: bool, verify: bool) -> Result<()> {
+    if verify && dry_run {
+        return Err(Failure::usage(
+            "--dry-run and --verify cannot be combined; verification needs a written file",
+        ));
+    }
+
     let yaml = if path == Path::new("-") {
         let mut buffer = String::new();
         std::io::stdin()
@@ -137,6 +153,12 @@ pub fn run(path: &Path, dry_run: bool, no_fmt: bool) -> Result<()> {
 
     let plans = plan(&envelope.ops)?;
 
+    // A verification that cannot run must fail before any file is touched.
+    if verify {
+        let files: Vec<PathBuf> = plans.keys().cloned().collect();
+        check::require_configured(&files)?;
+    }
+
     // Re-parse every file before formatting, so a structural mistake is
     // reported before any formatter touches it.
     let mut contents: BTreeMap<PathBuf, String> = BTreeMap::new();
@@ -153,9 +175,14 @@ pub fn run(path: &Path, dry_run: bool, no_fmt: bool) -> Result<()> {
             let lang = Lang::from_path(path).ok_or_else(|| {
                 Failure::usage(format!("unsupported file type: {}", plan.display.display()))
             })?;
-            let formatted = match lang {
-                Lang::Rust => format_rust(path, content)?,
-                Lang::Java => format_java(path, content)?,
+            let formatted = match configured_formatter(path, lang)? {
+                Some((command, config_path)) => {
+                    format_configured(path, content, &command, &config_path)?
+                }
+                None => match lang {
+                    Lang::Rust => format_rust(path, content)?,
+                    Lang::Java => format_java(path, content)?,
+                },
             };
             let before = Source::parse(path, content.clone())?;
             let after = Source::parse(path, formatted.clone())?;
@@ -207,43 +234,160 @@ pub fn run(path: &Path, dry_run: bool, no_fmt: bool) -> Result<()> {
         return Ok(());
     }
 
-    let mut out = String::new();
-    let mut written: Vec<(PathBuf, String)> = Vec::new();
+    let mut written: Vec<Written> = Vec::new();
     for (path, content) in &contents {
         let plan = &plans[path];
-        match write_atomic(path, content) {
-            Ok(()) => {
-                written.push((path.clone(), plan.source.text.clone()));
-                out.push_str(&format!(
-                    "applied {} @{}\n",
-                    plan.display.display(),
-                    source::short_hash(content.as_bytes())
+        if let Err(err) = write_atomic(path, content) {
+            let failures = restore(&written, &plans);
+            let mut msg = format!("cannot write {}: {err}\n", plan.display.display());
+            if failures.is_empty() {
+                msg.push_str(&format!(
+                    "restored {} file(s); no file was left modified",
+                    written.len()
+                ));
+            } else {
+                msg.push_str(&format!(
+                    "rollback failed for {}; these files may be modified",
+                    failures.join(", ")
                 ));
             }
-            Err(err) => {
-                let mut msg = format!("cannot write {}: {err}\n", plan.display.display());
-                let mut failures = Vec::new();
-                for (done, original) in written.iter().rev() {
-                    if let Err(restore) = write_atomic(done, original) {
-                        failures.push(format!("{} ({restore})", plans[done].display.display()));
-                    }
-                }
-                if failures.is_empty() {
-                    msg.push_str(&format!(
-                        "restored {} file(s); no file was left modified",
-                        written.len()
-                    ));
-                } else {
-                    msg.push_str(&format!(
-                        "rollback failed for {}; these files may be modified",
-                        failures.join(", ")
-                    ));
-                }
-                return Err(Failure::new(IO, msg));
-            }
+            return Err(Failure::new(IO, msg));
         }
+        written.push(Written {
+            path: path.clone(),
+            original: plan.source.text.clone(),
+            content: content.clone(),
+        });
     }
 
+    if !verify {
+        let mut out = String::new();
+        for (path, content) in &contents {
+            let plan = &plans[path];
+            out.push_str(&format!(
+                "applied {} @{}\n",
+                plan.display.display(),
+                source::short_hash(content.as_bytes())
+            ));
+        }
+        print!("{out}");
+        return Ok(());
+    }
+
+    verify_written(&contents, &plans, &written)
+}
+
+/// A file this transaction wrote, with both the bytes it wrote and the bytes
+/// that were there before.
+struct Written {
+    path: PathBuf,
+    original: String,
+    content: String,
+}
+
+/// Put every written file back from the bytes planned at the start. Returns one
+/// description per file that could not be restored.
+///
+/// A file whose current bytes are not what this transaction wrote was changed
+/// by someone else in the meantime (a checker can do it too). Overwriting that
+/// change would lose work, so the file is reported instead.
+fn restore(written: &[Written], plans: &BTreeMap<PathBuf, FilePlan>) -> Vec<String> {
+    let mut failures = Vec::new();
+    for entry in written.iter().rev() {
+        let display = plans.get(&entry.path).map_or_else(
+            || entry.path.display().to_string(),
+            |plan| plan.display.display().to_string(),
+        );
+        match fs::read_to_string(&entry.path) {
+            Ok(current) if current == entry.content => {
+                if let Err(err) = write_atomic(&entry.path, &entry.original) {
+                    failures.push(format!("{display} ({err})"));
+                }
+            }
+            Ok(_) => failures.push(format!("{display}: changed during rollback; not restored")),
+            Err(err) => failures.push(format!("{display} (cannot re-read during rollback: {err})")),
+        }
+    }
+    failures
+}
+
+/// Run the configured check over the files just written. A clean report keeps
+/// the edits; an error rolls every file back to its planned original.
+fn verify_written(
+    contents: &BTreeMap<PathBuf, String>,
+    plans: &BTreeMap<PathBuf, FilePlan>,
+    written: &[Written],
+) -> Result<()> {
+    let files: Vec<PathBuf> = contents.keys().cloned().collect();
+    let report = match check::collect(&files, false) {
+        Ok(report) => report,
+        Err(err) => {
+            // The check could not produce diagnostics: the transaction is not
+            // verified, so it must not stand.
+            let failures = restore(written, plans);
+            let mut msg = err.msg;
+            if failures.is_empty() {
+                msg.push_str(&format!("\nrolled back {} file(s)", written.len()));
+            } else {
+                msg.push_str(&format!(
+                    "\nrollback failed for {}; these files may be modified",
+                    failures.join(", ")
+                ));
+            }
+            let code = if failures.is_empty() { err.code } else { IO };
+            return Err(Failure::new(code, msg));
+        }
+    };
+
+    let errors = report
+        .rows
+        .iter()
+        .filter(|row| row.severity.is_error())
+        .count();
+    let mut out = String::new();
+    for (path, content) in contents {
+        let plan = &plans[path];
+        out.push_str(&render_diff(&plan.display, &plan.source.text, content));
+    }
+    out.push_str(&report.render());
+
+    if errors > 0 {
+        let failures = restore(written, plans);
+        if failures.is_empty() {
+            out.push_str(&format!(
+                "!verify-failed: {errors} error(s); rolled back {} file(s)\n",
+                written.len()
+            ));
+            print!("{out}");
+            // The report above is the explanation; no extra stderr line.
+            return Err(Failure::new(VERIFY, ""));
+        }
+        print!("{out}");
+        return Err(Failure::new(
+            IO,
+            format!(
+                "rollback failed for {}; these files may be modified",
+                failures.join(", ")
+            ),
+        ));
+    }
+
+    for (path, content) in contents {
+        let plan = &plans[path];
+        out.push_str(&format!(
+            "applied {} @{}\n",
+            plan.display.display(),
+            source::short_hash(content.as_bytes())
+        ));
+    }
+    out.push_str(&format!(
+        "!verified: {} diagnostic(s), 0 error(s)",
+        report.rows.len()
+    ));
+    if report.filtered > 0 {
+        out.push_str(&format!("; {} filtered", report.filtered));
+    }
+    out.push('\n');
     print!("{out}");
     Ok(())
 }
@@ -723,6 +867,117 @@ fn verify_parse(path: &Path, display: &Path, content: &str) -> Result<()> {
     Ok(())
 }
 
+/// The configured format command for `path`, if the nearest `.codec.toml`
+/// names one for that language.
+fn configured_formatter(path: &Path, lang: Lang) -> Result<Option<(String, PathBuf)>> {
+    let Some(located) = config::Config::find(path)? else {
+        return Ok(None);
+    };
+    let Some(command) = located
+        .config
+        .command(lang, config::CommandKind::Format)
+        .filter(|command| !command.trim().is_empty())
+    else {
+        return Ok(None);
+    };
+    Ok(Some((command.to_string(), located.path)))
+}
+
+/// Feed `content` to the child's stdin from a separate thread.
+///
+/// Writing everything before draining stdout deadlocks once both pipes fill: a
+/// formatter with more than a pipe buffer of output stops reading while it
+/// writes, and the writer blocks in turn. The caller drains stdout with
+/// `wait_with_output` while this thread feeds stdin.
+fn spawn_stdin_writer(child: &mut Child, content: &str) -> Option<JoinHandle<std::io::Result<()>>> {
+    let mut stdin = child.stdin.take()?;
+    let bytes = content.as_bytes().to_vec();
+    Some(std::thread::spawn(move || stdin.write_all(&bytes)))
+}
+
+/// Wait for the stdin writer. A child that exits without reading all of its
+/// input closes the pipe; that is not an error, because the child's status is
+/// checked separately.
+fn finish_stdin_writer(writer: Option<JoinHandle<std::io::Result<()>>>) -> std::io::Result<()> {
+    let Some(writer) = writer else {
+        return Ok(());
+    };
+    match writer.join() {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(err)) if err.kind() == ErrorKind::BrokenPipe => Ok(()),
+        Ok(Err(err)) => Err(err),
+        Err(_) => Err(std::io::Error::other("the stdin writer panicked")),
+    }
+}
+
+/// Run a configured formatter: new content on stdin, formatted content on
+/// stdout, in the target file's directory.
+fn format_configured(
+    path: &Path,
+    content: &str,
+    command: &str,
+    config_path: &Path,
+) -> Result<String> {
+    let directory = path.parent().unwrap_or_else(|| Path::new("."));
+    let script = command.replace("{file}", &check::shell_word(path));
+    let mut child = Command::new("sh")
+        .arg("-c")
+        .arg(&script)
+        .current_dir(directory)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|err| {
+            Failure::usage(format!(
+                "cannot run the format command `{command}` for {}: {err}\ncheck the format command in {}",
+                path.display(),
+                config_path.display()
+            ))
+        })?;
+
+    let writer = spawn_stdin_writer(&mut child, content);
+    let output = child.wait_with_output().map_err(|err| {
+        Failure::usage(format!(
+            "cannot read the format command output for {}: {err}",
+            path.display()
+        ))
+    })?;
+    finish_stdin_writer(writer).map_err(|err| {
+        Failure::usage(format!(
+            "cannot send {} to the format command `{command}`: {err}",
+            path.display()
+        ))
+    })?;
+
+    if !output.status.success() {
+        // The shell reports a missing or non-executable tool as 127 or 126.
+        let problem = match output.status.code() {
+            Some(126) => "is not executable".to_string(),
+            Some(127) => "was not found".to_string(),
+            _ => format!("exited with {}", output.status),
+        };
+        let mut message = format!(
+            "format command `{command}` for {} {problem}\ncheck the format command in {}",
+            path.display(),
+            config_path.display()
+        );
+        if let Some(tail) = check::tail(&String::from_utf8_lossy(&output.stderr)) {
+            message.push('\n');
+            message.push_str(&tail);
+        }
+        return Err(Failure::usage(message));
+    }
+
+    String::from_utf8(output.stdout).map_err(|err| {
+        Failure::usage(format!(
+            "the format command `{command}` returned text that is not UTF-8 for {}: {err}\ncheck the format command in {}",
+            path.display(),
+            config_path.display()
+        ))
+    })
+}
+
 /// Format with the project's rustfmt. The temporary file lives beside the
 /// target so rustfmt finds `rustfmt.toml` by directory search, and the edition
 /// comes from the nearest `Cargo.toml`.
@@ -754,21 +1009,15 @@ fn format_rust(path: &Path, content: &str) -> Result<String> {
         }
     };
 
-    if let Some(mut stdin) = child.stdin.take()
-        && let Err(err) = stdin.write_all(content.as_bytes())
-    {
-        let _ = child.wait();
-        return Err(Failure::usage(format!(
-            "cannot send {} to rustfmt: {err}",
-            path.display()
-        )));
-    }
-
+    let writer = spawn_stdin_writer(&mut child, content);
     let output = child.wait_with_output().map_err(|err| {
         Failure::usage(format!(
             "cannot read the rustfmt output for {}: {err}",
             path.display()
         ))
+    })?;
+    finish_stdin_writer(writer).map_err(|err| {
+        Failure::usage(format!("cannot send {} to rustfmt: {err}", path.display()))
     })?;
     if !output.status.success() {
         return Err(Failure::usage(format!(
@@ -880,19 +1129,16 @@ fn format_java(path: &Path, content: &str) -> Result<String> {
         }
     };
 
-    if let Some(mut stdin) = child.stdin.take()
-        && let Err(err) = stdin.write_all(content.as_bytes())
-    {
-        let _ = child.wait();
-        return Err(Failure::usage(format!(
-            "cannot send {} to clang-format: {err}",
-            path.display()
-        )));
-    }
-
+    let writer = spawn_stdin_writer(&mut child, content);
     let output = child.wait_with_output().map_err(|err| {
         Failure::usage(format!(
             "cannot read the clang-format output for {}: {err}",
+            path.display()
+        ))
+    })?;
+    finish_stdin_writer(writer).map_err(|err| {
+        Failure::usage(format!(
+            "cannot send {} to clang-format: {err}",
             path.display()
         ))
     })?;
