@@ -37,7 +37,7 @@ use crate::check;
 use crate::config;
 use crate::fail::{CONFLICT, Failure, INVALID, IO, PARSE, Result, VERIFY};
 use crate::handle;
-use crate::lang::{Lang, Role};
+use crate::lang::{Capability, Lang, Role};
 use crate::source::{self, Source};
 use crate::tree::Entry;
 
@@ -182,6 +182,7 @@ pub fn run(path: &Path, dry_run: bool, no_fmt: bool, verify: bool) -> Result<()>
                 None => match lang {
                     Lang::Rust => format_rust(path, content)?,
                     Lang::Java => format_java(path, content)?,
+                    _ => return Err(lang.unsupported(Capability::Apply, "apply")),
                 },
             };
             let before = Source::parse(path, content.clone())?;
@@ -475,6 +476,9 @@ fn plan(ops: &[Op]) -> Result<BTreeMap<PathBuf, FilePlan>> {
 
         if !plans.contains_key(&path) {
             let source = Source::load(&path)?;
+            if !source.lang.supports(Capability::Apply) {
+                return Err(source.lang.unsupported(Capability::Apply, "apply"));
+            }
             let errors = source.error_count();
             if errors > 0 {
                 return Err(Failure::new(

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use ast_grep_core::Pattern;
 use ast_grep_core::matcher::DumpPattern;
-use ast_grep_language::{Java, LanguageExt, Rust};
+use ast_grep_language::LanguageExt;
 use rayon::prelude::*;
 
 use crate::fail::{Failure, Result, USAGE};
@@ -65,8 +65,9 @@ pub fn run(
         return Err(Failure::new(
             USAGE,
             format!(
-                "unsupported file type: {}\nsupported: .java .rs",
-                in_path.display()
+                "unsupported file type: {}\nsupported: {}",
+                in_path.display(),
+                Lang::supported_extensions().join(" ")
             ),
         ));
     }
@@ -125,10 +126,7 @@ pub fn run(
             .copied()
             .filter(|name| *name != group_lang.name())
             .collect();
-        let scan = match *group_lang {
-            Lang::Java => scan(Java, pattern, *group_lang, &others, files, single)?,
-            Lang::Rust => scan(Rust, pattern, *group_lang, &others, files, single)?,
-        };
+        let scan = scan(*group_lang, pattern, &others, files, single)?;
         hits.extend(scan.hits);
         error_files += scan.error_files;
         skipped_files += scan.skipped_files;
@@ -167,22 +165,32 @@ struct FileScan {
     has_errors: bool,
 }
 
-fn scan<L>(
-    lang: L,
+/// Patterns are parsed as a complete fragment. A trailing newline terminates
+/// the fragment for grammars that otherwise read an end-of-input call as a type
+/// conversion (Go is one). It applies to every language and never reaches the
+/// matched text.
+fn pattern_source(pattern: &str) -> Cow<'_, str> {
+    if pattern.ends_with('\n') {
+        Cow::Borrowed(pattern)
+    } else {
+        Cow::Owned(format!("{pattern}\n"))
+    }
+}
+
+fn scan(
+    lang: Lang,
     pattern: &str,
-    pattern_lang: Lang,
     others: &[&str],
     files: &[PathBuf],
     strict: bool,
-) -> Result<Scan>
-where
-    L: LanguageExt + Copy + Sync,
-{
-    let query = Pattern::try_new(pattern, lang)
-        .map_err(|err| pattern_failure(pattern_lang, others, pattern, err))?;
-    if pattern_has_error(&query, &lang) {
+) -> Result<Scan> {
+    let support = lang.support_lang();
+    let source = pattern_source(pattern);
+    let query = Pattern::try_new(source.as_ref(), support)
+        .map_err(|err| pattern_failure(lang, others, pattern, err))?;
+    if pattern_has_error(&query, &support) {
         return Err(pattern_failure(
-            pattern_lang,
+            lang,
             others,
             pattern,
             "the pattern contains syntax errors",
@@ -208,7 +216,7 @@ where
                 &mut |entry, _| decls.push(entry.clone()),
             );
 
-            let grep = lang.ast_grep(&src.text);
+            let grep = support.ast_grep(&src.text);
             let mut found = Vec::new();
             for node in grep.root().find_all(&query) {
                 let range = node.range();
@@ -292,7 +300,7 @@ fn pattern_failure(
     let mut msg = format!("pattern is not valid for {}: {err}", lang.name());
     msg.push_str(&format!("\n  {}", construct_hint(pattern, lang)));
     msg.push_str(&format!("\n  valid shapes for {}:", lang.name()));
-    for shape in valid_shapes(lang) {
+    for shape in lang.valid_shapes() {
         msg.push_str(&format!("\n    {shape}"));
     }
     msg.push_str("\nsee README \"Pattern dialect\"");
@@ -304,13 +312,6 @@ fn pattern_failure(
         ));
     }
     Failure::new(USAGE, msg)
-}
-
-fn valid_shapes(lang: Lang) -> &'static [&'static str] {
-    match lang {
-        Lang::Java => &["public class $C { $$$B }", "public int $M($$$A) { $$$B }"],
-        Lang::Rust => &["pub fn $F($$$A) { $$$B }", "pub struct $S { $$$B }"],
-    }
 }
 
 /// A short diagnosis of the common invalid shapes. It does not try to repair
@@ -343,6 +344,7 @@ fn construct_hint(pattern: &str, lang: Lang) -> &'static str {
                 || trimmed.starts_with("pub fn ")
                 || trimmed.starts_with("pub struct ")
         }
+        _ => false,
     };
     let method_like = trimmed.starts_with('$') && trimmed.contains('(');
     if (starts_declaration || method_like) && !pattern.contains('{') && !pattern.contains(';') {
@@ -384,10 +386,18 @@ fn zero_match_hint(pattern: &str, lang: Lang) -> Option<String> {
         (Lang::Rust, "struct") => "pub struct $S { $$$B }",
         (Lang::Rust, "enum") => "pub enum $E { $$$A }",
         (Lang::Rust, "trait") => "pub trait $T { $$$B }",
+        (Lang::TypeScript | Lang::Tsx | Lang::JavaScript, "class") => "export class $C { $$$B }",
+        (Lang::TypeScript | Lang::Tsx | Lang::JavaScript, "interface") => {
+            "export interface $C { $$$B }"
+        }
+        (Lang::TypeScript | Lang::Tsx | Lang::JavaScript, "function") => {
+            "export function $F($$$A) { $$$B }"
+        }
+        (Lang::Go, "func") => "func ($R) $M($$$A) { $$$B }",
         _ => return None,
     };
     Some(format!(
-        "patterns include modifiers, so `{trimmed}` does not match a declaration that has one. Add the modifier, e.g. `{example}`."
+        "patterns include modifiers and wrappers, so `{trimmed}` does not match a declaration that has one. Add it, e.g. `{example}`."
     ))
 }
 

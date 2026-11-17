@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use crate::fail::{Failure, Result};
 use crate::handle;
-use crate::lang::Lang;
+use crate::lang::{Capability, Lang};
 use crate::refs::{self, Label, Ref, Resolved, Stats};
 use crate::source::Source;
 use crate::tree::Entry;
@@ -23,6 +23,7 @@ pub fn run_callers(target: &str, depth: usize, root: &Path) -> Result<()> {
     check_depth(depth)?;
     let start = refs::resolve(target)?;
     let lang = start.src.lang;
+    require_calls(lang, "callers")?;
 
     let mut queue: VecDeque<(usize, Resolved)> = VecDeque::new();
     let mut expanded: HashSet<(PathBuf, usize)> = HashSet::new();
@@ -92,6 +93,7 @@ pub fn run_callees(target: &str, depth: usize, root: &Path) -> Result<()> {
     check_depth(depth)?;
     let start = refs::resolve(target)?;
     let lang = start.src.lang;
+    require_calls(lang, "callees")?;
     // The root still validates the same way as `refs`. Callees run on the
     // target's own file, so the scan count is that file, not the root's size.
     refs::target_paths(lang, root)?;
@@ -225,6 +227,20 @@ fn check_depth(depth: usize) -> Result<()> {
         return Err(Failure::usage("--depth must be at least 1"));
     }
     Ok(())
+}
+
+/// A language without call positions cannot answer a call-graph question. Fail
+/// loudly and point at the command that does work, instead of printing an
+/// empty graph.
+fn require_calls(lang: Lang, command: &str) -> Result<()> {
+    if lang.supports(Capability::Calls) {
+        return Ok(());
+    }
+    let mut failure = lang.unsupported(Capability::Calls, command);
+    failure
+        .msg
+        .push_str("\nuse `codec refs <target>` for syntax-only reference sites in this language");
+    Err(failure)
 }
 
 fn count_labels(labels: impl Iterator<Item = Label>) -> (usize, usize) {

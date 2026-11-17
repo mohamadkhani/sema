@@ -225,6 +225,19 @@ fn langs_lists_supported_languages() {
     assert_eq!(run.code, 0);
     assert!(run.stdout.contains("java:java"), "{}", run.stdout);
     assert!(run.stdout.contains("rust:rs"), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("typescript:ts,mts,cts"),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stdout.contains("tsx:tsx"), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("javascript:js,mjs,cjs"),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stdout.contains("go:go"), "{}", run.stdout);
+    assert_eq!(run.stdout.lines().count(), 6, "{}", run.stdout);
 }
 
 #[test]
@@ -445,7 +458,7 @@ fn tree_summarizes_a_directory() {
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
         run.stdout
-            .starts_with("fixtures @ 3 files, 8 decls, 2 errors"),
+            .starts_with("fixtures @ 7 files, 19 decls, 2 errors"),
         "{}",
         run.stdout
     );
@@ -711,7 +724,7 @@ fn find_header_can_be_passed_to_show() {
 
 #[test]
 fn find_rejects_unsupported_lang() {
-    let run = codec(&["find", "$A", "--in", "fixtures", "--lang", "go"]);
+    let run = codec(&["find", "$A", "--in", "fixtures", "--lang", "python"]);
     assert_eq!(run.code, 2);
     assert!(run.stdout.is_empty(), "{}", run.stdout);
     assert!(run.stderr.contains("invalid value"), "{}", run.stderr);
@@ -3997,7 +4010,7 @@ fn init_writes_a_starter_for_detected_languages() {
     let run = codec(&["init", root]);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
-    assert!(run.stdout.contains("(rust, java)"), "{}", run.stdout);
+    assert!(run.stdout.contains("(java, rust)"), "{}", run.stdout);
     let config = read(&dir.path.join(".codec.toml"));
     assert!(config.contains("[rust]"), "{config}");
     assert!(config.contains("[java]"), "{config}");
@@ -4157,4 +4170,334 @@ fn refs_rust_states_the_per_language_rule() {
         "{}",
         run.stdout
     );
+}
+
+#[test]
+fn outline_typescript_lists_class_and_interface_members() {
+    let run = codec(&["outline", "fixtures/Point.ts"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.contains("interface Shape:1-4"), "{}", run.stdout);
+    assert!(run.stdout.contains("class Point:6-18"), "{}", run.stdout);
+    assert!(run.stdout.contains("field x: number:7"), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("method area(): number:15-17"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains("fn parse(input: string): number:20-22"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn show_typescript_resolves_method() {
+    let run = codec(&["show", "fixtures/Point.ts::Point.area"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.stdout
+            .starts_with("fixtures/Point.ts::Point.area:15-17 @"),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stdout.contains("this.x * this.y"), "{}", run.stdout);
+}
+
+#[test]
+fn find_typescript_matches_a_call() {
+    let run = codec(&["find", "Number($A)", "--in", "fixtures/Point.ts"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.stdout.contains("fixtures/Point.ts::parse:21 @"),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stdout.contains("Number(input)"), "{}", run.stdout);
+}
+
+#[test]
+fn outline_tsx_lists_the_component() {
+    let run = codec(&["outline", "fixtures/App.tsx"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.contains("fn App():3-6"), "{}", run.stdout);
+}
+
+#[test]
+fn show_tsx_resolves_the_component() {
+    let run = codec(&["show", "fixtures/App.tsx::App"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.stdout.starts_with("fixtures/App.tsx::App:3-6 @"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains("<div className=\"app\">"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn find_tsx_matches_a_new_expression() {
+    let run = codec(&["find", "new Point($$$A)", "--in", "fixtures/App.tsx"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.stdout.contains("fixtures/App.tsx::App:4 @"),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stdout.contains("new Point(1, 2)"), "{}", run.stdout);
+}
+
+#[test]
+fn outline_javascript_lists_functions_and_classes() {
+    let run = codec(&["outline", "fixtures/tool.js"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.contains("fn greet(name):1-3"), "{}", run.stdout);
+    assert!(run.stdout.contains("class Counter:7-16"), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("method increment():12-15"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn show_javascript_resolves_a_method() {
+    let run = codec(&["show", "fixtures/tool.js::Counter.increment"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.stdout
+            .starts_with("fixtures/tool.js::Counter.increment:12-15 @"),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stdout.contains("this.count += 1"), "{}", run.stdout);
+}
+
+#[test]
+fn find_javascript_matches_a_return() {
+    let run = codec(&["find", "return $A;", "--in", "fixtures/tool.js"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows: Vec<&str> = run
+        .stdout
+        .lines()
+        .filter(|line| line.starts_with("fixtures/"))
+        .collect();
+    assert_eq!(rows.len(), 2, "{}", run.stdout);
+    assert!(
+        rows.iter().any(|row| row.contains("tool.js::greet:2 ")),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("tool.js::Counter.increment:14 ")),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn outline_go_uses_receiver_symbols() {
+    let run = codec(&["outline", "fixtures/point.go", "--pretty"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.contains("[Point.Area]"), "{}", run.stdout);
+    assert!(run.stdout.contains("fn Parse"), "{}", run.stdout);
+}
+
+#[test]
+fn show_go_resolves_a_receiver_method() {
+    let run = codec(&["show", "fixtures/point.go::Point.Area"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.stdout
+            .starts_with("fixtures/point.go::Point.Area:10-12 @"),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stdout.contains("p.X * p.Y"), "{}", run.stdout);
+}
+
+#[test]
+fn find_go_matches_a_call() {
+    let run = codec(&["find", "fmt.Sscanf($$$A)", "--in", "fixtures/point.go"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.stdout.contains("fixtures/point.go::Parse:20 @"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout
+            .contains("fmt.Sscanf(input, \"%d,%d\", &p.X, &p.Y)"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn tree_lists_a_mixed_language_directory() {
+    let run = codec(&["tree", "fixtures"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.stdout
+            .starts_with("fixtures @ 7 files, 19 decls, 2 errors"),
+        "{}",
+        run.stdout
+    );
+    for file in [
+        "App.tsx (1 decl)",
+        "Foo.java (1 decl)",
+        "Point.ts (3 decls)",
+        "broken.rs (1 decl, !2)",
+        "point.go (4 decls)",
+        "point.rs (6 decls)",
+        "tool.js (3 decls)",
+    ] {
+        assert!(run.stdout.contains(file), "missing {file}:\n{}", run.stdout);
+    }
+}
+
+#[test]
+fn langs_lists_capabilities() {
+    let run = codec(&["langs"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let typescript = run
+        .stdout
+        .lines()
+        .find(|line| line.starts_with("typescript:"))
+        .expect("typescript row");
+    assert!(typescript.contains("inspect,find,refs"), "{}", typescript);
+    assert!(!typescript.contains("apply"), "{}", typescript);
+    let java = run
+        .stdout
+        .lines()
+        .find(|line| line.starts_with("java:"))
+        .expect("java row");
+    assert!(java.contains("apply"), "{}", java);
+}
+
+#[test]
+fn callers_rejects_a_language_without_calls() {
+    let run = graph_run(
+        "callers",
+        "fixtures/point.go::Point.Area",
+        Path::new("fixtures"),
+        None,
+    );
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
+    assert!(
+        run.stderr.contains("missing capability: calls"),
+        "{}",
+        run.stderr
+    );
+    assert!(run.stderr.contains("go"), "{}", run.stderr);
+    assert!(run.stderr.contains("codec refs"), "{}", run.stderr);
+}
+
+#[test]
+fn apply_rejects_a_language_without_apply() {
+    let dir = TempDir::new("apply-typescript");
+    let file = dir.copy("fixtures/Point.ts");
+    let hash = symbol_hash(&file, "Point.area");
+    let original =
+        std::fs::read_to_string(Path::new(ROOT).join("fixtures/Point.ts")).expect("read fixture");
+
+    let ops = [op_yaml(
+        "replace",
+        &file,
+        "Point.area",
+        &hash,
+        Some("area(): number {\n    return 1;\n  }"),
+        None,
+    )];
+    let run = codec_stdin(&["apply", "--no-fmt"], &transaction(&ops));
+
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(
+        run.stderr.contains("apply is not supported for typescript"),
+        "{}",
+        run.stderr
+    );
+    assert!(
+        run.stderr.contains("missing capability: apply"),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(read(&file), original, "the file must not change");
+}
+
+#[test]
+fn refs_typescript_returns_labelled_guess_rows() {
+    let run = codec(&["refs", "fixtures/Point.ts::Point.x", "--root", "fixtures"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows = refs_rows(&run.stdout);
+    assert!(!rows.is_empty(), "{}", run.stdout);
+    assert!(
+        rows.iter().all(|row| row.ends_with(" guess")),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout
+            .contains("!labels (typescript): every reference is guess"),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stdout.contains("!refs: 0 exact,"), "{}", run.stdout);
+}
+
+#[test]
+fn refs_go_returns_labelled_guess_rows() {
+    let run = codec(&["refs", "fixtures/point.go::Point", "--root", "fixtures"]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows = refs_rows(&run.stdout);
+    assert!(!rows.is_empty(), "{}", run.stdout);
+    assert!(
+        rows.iter().all(|row| row.ends_with(" guess")),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout
+            .contains("!labels (go): every reference is guess"),
+        "{}",
+        run.stdout
+    );
+    assert!(run.stdout.contains("!refs: 0 exact,"), "{}", run.stdout);
+}
+
+#[test]
+fn init_detects_go_and_typescript() {
+    let dir = TempDir::new("init-new-langs");
+    dir.write("main.go", "package main\n");
+    dir.write("app.ts", "export const x = 1;\n");
+    let root = dir.path.to_str().expect("utf-8 path");
+
+    let run = codec(&["init", root]);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let config = read(&dir.path.join(".codec.toml"));
+    assert!(config.contains("[go]"), "{config}");
+    assert!(config.contains("[typescript]"), "{config}");
+    assert!(config.contains("go vet"), "{config}");
+    assert!(config.contains("npx tsc"), "{config}");
+}
+
+#[test]
+fn check_parse_only_accepts_all_new_languages() {
+    let run = codec(&[
+        "check",
+        "--parse-only",
+        "fixtures/Point.ts",
+        "fixtures/App.tsx",
+        "fixtures/tool.js",
+        "fixtures/point.go",
+    ]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.is_empty(), "{}", run.stdout);
 }

@@ -41,16 +41,19 @@ pub fn run(path: &Path, force: bool) -> Result<()> {
     } else {
         collect_paths(root)
     };
-    let java = files
-        .iter()
-        .filter(|file| Lang::from_path(file) == Some(Lang::Java))
-        .count();
-    let rust = files
-        .iter()
-        .filter(|file| Lang::from_path(file) == Some(Lang::Rust))
-        .count();
+    let detected: Vec<(Lang, usize)> = Lang::ALL
+        .into_iter()
+        .map(|lang| {
+            let count = files
+                .iter()
+                .filter(|file| Lang::from_path(file) == Some(lang))
+                .count();
+            (lang, count)
+        })
+        .filter(|(_, count)| *count > 0)
+        .collect();
 
-    if java == 0 && rust == 0 {
+    if detected.is_empty() {
         return Err(Failure::not_found(format!(
             "no supported files under {}; nothing written",
             path.display()
@@ -69,24 +72,40 @@ pub fn run(path: &Path, force: bool) -> Result<()> {
     }
 
     let mut text = String::from(HEADER);
-    let mut detected = Vec::new();
+    let mut names = Vec::new();
 
-    if rust > 0 {
-        text.push_str(&format!(
-            "\n# Detected: {rust} rust file(s).\n[rust]\ncheck = \"cargo check --quiet --message-format=json\"\nformat = \"rustfmt --edition 2024 --emit stdout\"\n"
-        ));
-        detected.push(Lang::Rust.name());
-    }
-    if java > 0 {
-        let style = if root.join(".clang-format").is_file() {
-            "clang-format -style=file -assume-filename={file}"
-        } else {
-            JAVA_STYLE
+    for (lang, count) in detected {
+        let name = lang.name();
+        let (check, format) = match lang {
+            Lang::Rust => (
+                "cargo check --quiet --message-format=json".to_string(),
+                "rustfmt --edition 2024 --emit stdout".to_string(),
+            ),
+            Lang::Java => {
+                let style = if root.join(".clang-format").is_file() {
+                    "clang-format -style=file -assume-filename={file}"
+                } else {
+                    JAVA_STYLE
+                };
+                (
+                    "javac -Xlint:all -d target/codec-check {file}".to_string(),
+                    style.to_string(),
+                )
+            }
+            Lang::TypeScript | Lang::Tsx => (
+                "npx tsc --noEmit".to_string(),
+                "prettier --stdin-filepath {file}".to_string(),
+            ),
+            Lang::JavaScript => (
+                "npx eslint .".to_string(),
+                "prettier --stdin-filepath {file}".to_string(),
+            ),
+            Lang::Go => ("go vet ./...".to_string(), "gofmt".to_string()),
         };
         text.push_str(&format!(
-            "\n# Detected: {java} java file(s).\n# Replace the check with your build's compile command if a single-file\n# javac is not enough.\n[java]\ncheck = \"javac -Xlint:all -d target/codec-check {{file}}\"\nformat = \"{style}\"\n"
+            "\n# Detected: {count} {name} file(s).\n# Replace these with the project's own commands if needed.\n[{name}]\ncheck = \"{check}\"\nformat = \"{format}\"\n"
         ));
-        detected.push(Lang::Java.name());
+        names.push(name);
     }
 
     fs::write(&config_path, text).map_err(|err| {
@@ -99,6 +118,6 @@ pub fn run(path: &Path, force: bool) -> Result<()> {
         )
     })?;
 
-    println!("wrote {} ({})", config_path.display(), detected.join(", "));
+    println!("wrote {} ({})", config_path.display(), names.join(", "));
     Ok(())
 }

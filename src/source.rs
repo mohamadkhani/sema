@@ -60,8 +60,9 @@ fn ensure_supported(path: &Path) -> Result<Lang> {
         Failure::new(
             USAGE,
             format!(
-                "unsupported file type: {}\nsupported: .java .rs",
-                path.display()
+                "unsupported file type: {}\nsupported: {}",
+                path.display(),
+                Lang::supported_extensions().join(" ")
             ),
         )
     })
