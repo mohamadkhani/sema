@@ -46,7 +46,7 @@ codec outline <file> [--depth N] [--kind method,field,...]
 codec tree [PATH] [--depth N] [--kind method,field,...]
 codec show <file>::<symbol>[:LINE] [--sig] [--context N]
 codec show --in <file> <symbol> [--sig] [--context N]
-codec find '<pattern>' [--in PATH] [--lang java|rust] [--limit N]
+codec find '<pattern>' [--in PATH] [--lang java|rust|typescript|tsx|javascript|go] [--limit N]
 codec apply [FILE] [--dry-run] [--verify] [--no-fmt]
 codec check [--parse-only] <path...>
 codec refs <target> [--root PATH]
@@ -60,17 +60,51 @@ numbers in `show`.
 Help and error output are colored on a terminal, plain when piped, and plain
 whenever `NO_COLOR` is set. Agent output never carries ANSI codes.
 
+### langs
+
+```sh
+$ codec langs
+java:java inspect,find,apply,refs,calls
+rust:rs inspect,find,apply,refs,calls
+typescript:ts,mts,cts inspect,find,refs
+tsx:tsx inspect,find,refs
+javascript:js,mjs,cjs inspect,find,refs
+go:go inspect,find,refs
+```
+
+| Language | Extensions | Capabilities |
+|---|---|---|
+| java | `java` | inspect, find, apply, refs, calls |
+| rust | `rs` | inspect, find, apply, refs, calls |
+| typescript | `ts`, `mts`, `cts` | inspect, find, refs |
+| tsx | `tsx` | inspect, find, refs |
+| javascript | `js`, `mjs`, `cjs` | inspect, find, refs |
+| go | `go` | inspect, find, refs |
+
+`inspect` means `outline`, `tree`, and `show`; `calls` means `callers` and
+`callees`. A command whose language lacks its capability exits 2 naming it, for
+example `callers is not supported for go (missing capability: calls)`.
+
+TypeScript, Tsx, JavaScript, and Go are read-only in this slice: `apply` and the
+call graph are not implemented for them yet. `find`, `outline`, `tree`, `show`,
+and `refs` work.
+
+JSX in a `.js` file is not a supported path. `.jsx` is not a mapped extension,
+and codec does no JSX-specific handling in JavaScript. The bundled JavaScript
+grammar parses simple JSX without errors, so a `.js` file may not carry
+`!errors`; do not rely on that. Use `.tsx` for components.
+
 ### init
 
 ```sh
 $ codec init
-wrote .codec.toml (rust, java)
+wrote .codec.toml (java, rust)
 ```
 
 `init` detects the supported languages under `PATH` (default `.`) and writes a
-starter `.codec.toml` with a `check` and `format` command for each. Every other
-command works without the file: the config adds a real `check`, `apply --verify`,
-and a formatter choice.
+starter `.codec.toml` with a `check` and `format` command for each detected
+language. The config adds a real `check`, a formatter choice, and `apply
+--verify` where apply is supported.
 
 An existing file is never overwritten without `--force` (exit 2). If no
 supported file is found, `init` writes nothing and exits 1. It creates only
@@ -104,11 +138,22 @@ a final `!errors: N` row.
 
 ```sh
 $ codec tree fixtures
-fixtures @ 3 files, 8 decls, 2 errors
+fixtures @ 7 files, 19 decls, 2 errors
+  App.tsx (1 decl)
+    fn App():3-6
   Foo.java (1 decl)
     class Foo:6-31
+  Point.ts (3 decls)
+    interface Shape:1-4
+    class Point:6-18
+    fn parse(input: string): number:20-22
   broken.rs (1 decl, !2)
     fn good(a: i32) -> i32:1-3
+  point.go (4 decls)
+    type Point:5-8
+    method Area() int:10-12
+    method Move(dx int):14-16
+    fn Parse(input string) (Point, error):18-22
   point.rs (6 decls)
     const LIMIT:3
     struct Point:5-8
@@ -116,6 +161,10 @@ fixtures @ 3 files, 8 decls, 2 errors
     impl fmt::Display for Point:24-28
     trait Shape:30-35
     fn parse(input: &str) -> Option<u32>:37-39
+  tool.js (3 decls)
+    fn greet(name):1-3
+    const answer:5
+    class Counter:7-16
 ```
 
 Directories are walked with `gitignore` rules applied, hidden files skipped, and
@@ -180,8 +229,8 @@ public int total(List<Integer> items) {
 ```
 
 `--in` defaults to `.`, follows gitignore rules, and accepts a file or a
-directory. `--lang` restricts the search to one language, and a single file of
-the other language is a usage error. Ordering is by path, then byte offset, so
+directory. `--lang` restricts the search to one language; a single file of a
+different language is a usage error. Ordering is by path, then byte offset, so
 the same tree always prints the same output.
 
 `--limit N` keeps the first N matches and ends with
@@ -204,16 +253,21 @@ add `--lang` when a tree mixes languages and the pattern parses in only one.
 a sequence, and the rest of the pattern is ordinary syntax in the target
 language.
 
-- **Modifiers are part of the pattern.** `class $C { $$$B }` does not match
-  `public class Foo`. Write `public class $C { $$$B }`, or one pattern per
-  modifier. This dialect has no modifier wildcard.
+- **Modifiers and wrappers are part of the pattern.** `class $C { $$$B }` does
+  not match `public class Foo`, and `function $F` does not match
+  `export function f`. Write the modifier or export, e.g.
+  `export class $C { $$$B }`, or one pattern per variant. This dialect has no
+  modifier wildcard.
 - **Declarations need a body or a terminating `;`.** `class $C` is not a Java
   fragment; write `class $C { $$$B }`. A method pattern needs its body too:
   `public int $M($$$A) { $$$B }`.
-- **`$$$` matches a sequence.** `new $T($$$A)` matches any argument list, and
-  `if ($A) { $$$B }` matches any body.
+- **`$$$` matches a sequence.** `new $T($$$A)` matches any argument list,
+  `if ($A) { $$$B }` matches any body, and
+  `func ($R) $M($$$A) { $$$B }` matches a Go receiver method.
 - **Patterns are language-specific.** Pass `--lang` when a tree mixes
-  languages; the same text can mean different shapes in each.
+  languages; the same text can mean different shapes in each. Valid shapes
+  include `export class $C { $$$B }` for TypeScript, `export function $F($$$A)
+  { $$$B }` for JavaScript, and `func $F($$$A) { $$$B }` for Go.
 
 A zero-match declaration pattern prints a `!hint` naming the modifier trap. An
 invalid pattern exits 2 with the construct it recognized and a valid shape for
@@ -292,6 +346,10 @@ one declarator at a time (exit 2); edit the declaration as a whole. Higher-level
 ops such as `add_method` do not exist yet; when added they expand to these six.
 No op resolves names across files.
 
+`apply` is available for Java and Rust. TypeScript, Tsx, JavaScript, and Go
+exit 2 with `missing capability: apply`; their formatter and multiline-literal
+handling is not implemented. `codec langs` reports this.
+
 ### check
 
 ```sh
@@ -315,16 +373,21 @@ means the check ran, not that it was clean: errors are rows. Exit 2 means the
 configuration or the tool failed, including a non-zero exit with no error row.
 Configured diagnostics are printed relative to the `.codec.toml` directory.
 
+`--parse-only` supports all six languages. Configured checking works for any
+language with a `[<name>]` section in `.codec.toml`; `codec init` writes
+starters for the languages it detects.
+
 `apply --verify` calls the same check after writing, so the diff and the
 diagnostics arrive together and a failed verification restores the original
-files.
+files. Verification is available where apply is: Java and Rust today.
 
 ## Configuration
 
-`.codec.toml` names the per-language commands. `codec init` writes a starter for
-the languages it finds; edit the commands for the project's build. Discovery
-walks up from the target file (or the first requested path) to the filesystem
-root:
+`.codec.toml` names the per-language commands. Sections are `[java]`,
+`[rust]`, `[typescript]`, `[tsx]`, `[javascript]`, and `[go]`. `codec init`
+writes a starter for the languages it finds; edit the commands for the
+project's build. Discovery walks up from the target file (or the first
+requested path) to the filesystem root:
 
 ```toml
 [rust]
@@ -335,10 +398,10 @@ format = "rustfmt --edition 2024 --emit stdout"
 `check` runs from the config's directory; the command may use `{file}` to run
 once per file. `format` reads the new content on stdin, writes the formatted
 content on stdout, runs from the target's directory, and may use `{file}`.
-Both are optional; without `format`, the built-in formatter path is used. A
-missing command or tool is a usage error (exit 2). This repository's own
-`.codec.toml` is the example above. Java has no check command here, so use
-`--parse-only` for Java files.
+Both are optional; for Java and Rust, without `format`, the built-in formatter
+path is used. A missing command or tool is a usage error (exit 2). This
+repository's own `.codec.toml` is the example above. Only Rust has a check
+command here; use `--parse-only` for the other languages in this repository.
 
 ### refs
 
@@ -369,6 +432,11 @@ cross-file sites stay guess until a language server resolves dispatch (see
 both labels; `!errors` and `!skipped` mark files whose references may be
 missing.
 
+For TypeScript, Tsx, JavaScript, and Go, every reference is `guess`; the
+`!labels` line says so. TypeScript and Tsx are separate grammars, so a `.ts`
+target does not see `.tsx` uses, and vice versa. Cross-language references are
+not scanned.
+
 ### callers / callees
 
 ```sh
@@ -395,6 +463,9 @@ src/handle.rs::resolve_all:68 @2090-2099 guess -> into_iter
 file; a cross-file callee is a bare `guess` name, never an invented handle.
 Every call graph says it is syntax-only: overloads, trait dispatch, function
 pointers, and macros can break an edge.
+
+Call graphs are available for Java and Rust. TypeScript, Tsx, JavaScript, and
+Go exit 2 with `missing capability: calls` and point at `refs`.
 
 ## Handles
 
@@ -499,6 +570,21 @@ cross-file sites are guess by rule, which dominates the overall figure.
 `callers --depth 2` on `handle::declarations` takes 0.27 s for 45 rows;
 `callees` on `handle::resolve_all` takes 3 ms.
 
+### Build and binary size
+
+The six-language registry and its four extra grammars were measured with one
+clean `cargo build --release` on each side, after `cargo clean`, on the same
+host:
+
+| | Before #16 | After #16 |
+|---|---|---|
+| Clean release build | 38.691 s | 31.450 s |
+| `target/release/codec` | 7,785,648 B | 11,337,744 B |
+
+The binary grew by 3,552,096 bytes (+45.6%) for the four grammars. Build time is
+a single sample and varies with machine load; it did not regress in this run.
+The after build used cached crates (`--offline`); the compile work is the same.
+
 ## Design rules
 
 - **Text is the source of truth.** The tree supplies addresses and ranges; it
@@ -522,5 +608,6 @@ cross-file sites are guess by rule, which dominates the overall figure.
 | M2 (done) | `apply`: atomic ops over byte ranges, hash-pinned, parse-validated, reformatted |
 | M3 (done) | `check`: structured diagnostics; `apply --verify` rolls back on errors |
 | M4 (done) | `refs` with `exact` / `guess` labels, then `callers` and `callees` |
+| Languages (done) | registry + TypeScript, Tsx, JavaScript, Go |
 | M5 | agent loop: budgets, structural compaction, replayable traces |
 | M6 | benchmark against `str_replace` and `apply_patch` |

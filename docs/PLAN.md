@@ -1,6 +1,6 @@
 # codec — project plan
 
-Status as of 2026-11-18, after M4 (`36aa992`, `2982ca7`), the pattern-dialect follow-up (`abdd618`), `init` (`0bd09c6`), and the Java label decision (`404f52f`).
+Status as of 2026-11-18, after M4 (`36aa992`, `2982ca7`), the pattern-dialect follow-up (`abdd618`), `init` (`0bd09c6`), the Java label decision (`404f52f`), and the language registry (`b064876`).
 Repository: `the working copy` (Rust). `origin` is the upstream
 repository; `main` is the only long-lived branch.
 
@@ -47,7 +47,7 @@ codec outline <file> [--depth N] [--kind k1,k2]
 codec tree [PATH] [--depth N] [--kind k1,k2]
 codec show <file>::<symbol>[:LINE] [--sig] [--context N]
 codec show --in <file> <symbol> [--sig] [--context N]
-codec find '<pattern>' [--in PATH] [--lang java|rust] [--limit N]
+codec find '<pattern>' [--in PATH] [--lang java|rust|typescript|tsx|javascript|go] [--limit N]
 codec apply [FILE] [--dry-run] [--verify] [--no-fmt]
 codec check [--parse-only] <path...>
 codec refs <target> [--root PATH]
@@ -114,11 +114,30 @@ writing, so a file changed during the transaction is a conflict, never a lost
 update. `check` exits 0 whenever it ran: error diagnostics are rows, not an
 exit code.
 
-Supported languages: Java and Rust. Adding one means updating `src/lang.rs`
-(mapping, `classify`, `describe`), the language dispatch in `src/find.rs`, the
-formatter fallback in `src/apply.rs`, the reference categories and call
-positions in `src/refs.rs`, a `.codec.toml` command pair, and a grammar crate
-that `ast-grep-language` supports.
+Language support is one registry row per language in `src/lang.rs`: the
+`SupportLang` variant, extensions, declaration profile, display style,
+capabilities, reference profile, and valid pattern shapes. Parsing and pattern
+matching use the same `SupportLang`, so they cannot disagree.
+
+| Language | Extensions | Capabilities |
+|---|---|---|
+| java | `java` | inspect, find, apply, refs, calls |
+| rust | `rs` | inspect, find, apply, refs, calls |
+| typescript | `ts`, `mts`, `cts` | inspect, find, refs |
+| tsx | `tsx` | inspect, find, refs |
+| javascript | `js`, `mjs`, `cjs` | inspect, find, refs |
+| go | `go` | inspect, find, refs |
+
+`inspect` is outline/tree/show; `calls` is callers/callees. A command whose
+language lacks its capability exits 2 naming it. TypeScript, Tsx, JavaScript,
+and Go are read-only here: `apply` and call graphs are not implemented. Their
+references are all `guess`. TypeScript and Tsx are separate grammars, so a
+`.ts` scan does not see `.tsx` uses. JSX in `.js` is not a supported path;
+`.jsx` is unmapped, and the bundled JavaScript grammar may parse simple JSX
+without errors, so do not rely on `!errors` alone.
+
+The full decision is in
+[`decisions/0007-language-registry.md`](decisions/0007-language-registry.md).
 
 ## 4. Milestones
 
@@ -135,6 +154,22 @@ previous one's acceptance criteria are met and recorded.
 | M4 | `refs`, then `callers` / `callees` | done |
 | M5 | agent loop: budgets, compaction, replay | next |
 | M6 | benchmark against `str_replace` and `apply_patch` | planned |
+
+### Languages (post-M4, done)
+
+- One registry row per language; `SupportLang` is the parser and matcher.
+- Added TypeScript, Tsx, JavaScript, and Go with declaration profiles and
+  fixtures.
+- `codec langs` prints extensions and capabilities; unsupported capabilities
+  exit 2 naming them.
+- `outline`/`tree`/`show`/`find`/`refs` work for all six. Go receiver methods
+  are addressed as `Type.Method`.
+- One clean release build: 38.691 s before, 31.450 s after; binary 7,785,648 B
+  before, 11,337,744 B after (+45.6%). Build time is a single noisy sample.
+- 202 integration tests pass; `clippy -D warnings` clean.
+
+Deliberately not done: `apply` and call graphs for the four new languages, JSX
+support in `.js`, and grammars outside the ast-grep registry (TOML, Sass, SCSS).
 
 ### M0 — read path (done)
 
@@ -317,6 +352,11 @@ language-server resolver. A same-file scope heuristic is not resolution, so it
 is not used. See
 [`decisions/0006-java-exact-labels.md`](decisions/0006-java-exact-labels.md).
 
+Decided on 2026-11-18: language support is a data registry over ast-grep's
+`SupportLang`. New languages advertise inspect/find/refs; apply and calls stay
+unavailable until their formatter, literal, and call-position profiles exist.
+See [`decisions/0007-language-registry.md`](decisions/0007-language-registry.md).
+
 Decided on 2026-11-17: no cross-file index. A literal prefilter plus parsing
 only the files containing the name answers a 57-file reference query in 0.20 s
 (22 files parsed, 633 rows), so an index would be unearned. Reference labels
@@ -328,7 +368,7 @@ revisit the index only if a measured query is too slow.
 
 ```sh
 just lint    # cargo fmt --check + clippy -D warnings
-just test    # 182 integration tests
+just test    # 202 integration tests
 just dev-install
 ```
 

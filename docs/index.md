@@ -23,7 +23,7 @@ claim goes stale silently and misleads the next session.
 
 | Page | Summary |
 |---|---|
-| [PLAN.md](PLAN.md) | Milestones, invariants, interface, open decisions, verification. Living page; M0 through M4 done, M5 next |
+| [PLAN.md](PLAN.md) | Milestones, invariants, interface, open decisions, verification. Living page; M0 through M4 and six languages done, M5 next |
 
 ### Decisions
 
@@ -35,6 +35,7 @@ claim goes stale silently and misleads the next session.
 | [0004 — diagnostic attribution and rollback safety](decisions/0004-diagnostic-attribution-and-rollback.md) | Workspace paths, spanless errors, pipe safety, concurrent rollback |
 | [0005 — reference labels and the syntax-only call graph](decisions/0005-reference-labels.md) | Exact/guess rule, prefilter measurements, call-graph limits |
 | [0006 — Java member references stay guess-only](decisions/0006-java-exact-labels.md) | Per-language label rule; no syntax-only promotion of Java members |
+| [0007 — language registry and capability profiles](decisions/0007-language-registry.md) | SupportLang registry, six languages, capability gates, build cost |
 
 ### Operations
 
