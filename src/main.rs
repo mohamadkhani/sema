@@ -1,4 +1,5 @@
 mod apply;
+mod call;
 mod check;
 mod config;
 mod fail;
@@ -7,6 +8,7 @@ mod handle;
 mod lang;
 mod outline;
 mod project;
+mod refs;
 mod show;
 mod source;
 mod tree;
@@ -106,6 +108,39 @@ enum Cmd {
         limit: Option<usize>,
     },
 
+    /// List reference sites for a declaration, labelled exact or guess.
+    Refs {
+        /// `<file>::<symbol>`, with an optional `:LINE` hint.
+        target: String,
+        /// Directory or file to search.
+        #[arg(long, default_value = ".", value_name = "PATH")]
+        root: PathBuf,
+    },
+
+    /// List call sites that call a declaration, following callers up to --depth hops.
+    Callers {
+        /// `<file>::<symbol>`, with an optional `:LINE` hint.
+        target: String,
+        /// Graph hops: 1 is direct callers, 2 includes callers of callers.
+        #[arg(long, default_value_t = 1, value_name = "N")]
+        depth: usize,
+        /// Directory or file to search.
+        #[arg(long, default_value = ".", value_name = "PATH")]
+        root: PathBuf,
+    },
+
+    /// List calls made inside a declaration, following same-file callees up to --depth hops.
+    Callees {
+        /// `<file>::<symbol>`, with an optional `:LINE` hint.
+        target: String,
+        /// Graph hops: 1 is direct calls, 2 includes calls made by those callees.
+        #[arg(long, default_value_t = 1, value_name = "N")]
+        depth: usize,
+        /// Directory or file to search.
+        #[arg(long, default_value = ".", value_name = "PATH")]
+        root: PathBuf,
+    },
+
     /// Run the configured check, or a tree-sitter syntax check with --parse-only.
     Check {
         /// Files or directories to check.
@@ -165,6 +200,17 @@ fn main() -> ExitCode {
             lang,
             limit,
         } => find::run(&pattern, &in_path, lang, limit, cli.pretty),
+        Cmd::Refs { target, root } => refs::run(&target, &root),
+        Cmd::Callers {
+            target,
+            depth,
+            root,
+        } => call::run_callers(&target, depth, &root),
+        Cmd::Callees {
+            target,
+            depth,
+            root,
+        } => call::run_callees(&target, depth, &root),
         Cmd::Check { paths, parse_only } => check::run(&paths, parse_only),
         Cmd::Apply {
             path,
