@@ -200,8 +200,9 @@ fn unsupported(path: &Path) -> Failure {
     Failure::new(
         USAGE,
         format!(
-            "unsupported file type: {}\nsupported: .java .rs",
-            path.display()
+            "unsupported file type: {}\nsupported: {}",
+            path.display(),
+            Lang::supported_extensions().join(" ")
         ),
     )
 }

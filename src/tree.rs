@@ -5,7 +5,7 @@
 
 use tree_sitter::Node;
 
-use crate::lang::{Lang, Role};
+use crate::lang::{DisplayStyle, Lang, Role};
 
 /// One outline row.
 #[derive(Debug, Clone)]
@@ -222,8 +222,8 @@ fn describe(node: Node, lang: Lang, src: &[u8], label: &'static str) -> Vec<(Str
             .unwrap_or_else(|| "?".into())
     };
 
-    match (lang, label) {
-        (Lang::Java, "field") => {
+    match (lang.spec().display, label) {
+        (DisplayStyle::Java, "field") => {
             let ty = typed("type");
             let mut out = Vec::new();
             let mut cursor = node.walk();
@@ -238,7 +238,7 @@ fn describe(node: Node, lang: Lang, src: &[u8], label: &'static str) -> Vec<(Str
             }
             out
         }
-        (Lang::Java, "method") => match name() {
+        (DisplayStyle::Java, "method") => match name() {
             Some(name) => {
                 let params = params();
                 let display = match field_text(node, "type", src).map(|t| squash(&t)) {
@@ -249,7 +249,7 @@ fn describe(node: Node, lang: Lang, src: &[u8], label: &'static str) -> Vec<(Str
             }
             None => Vec::new(),
         },
-        (Lang::Java, "ctor") => match name() {
+        (DisplayStyle::Java, "ctor") => match name() {
             Some(name) => {
                 let params = params();
                 vec![(format!("{name}{params}"), name)]
@@ -257,7 +257,7 @@ fn describe(node: Node, lang: Lang, src: &[u8], label: &'static str) -> Vec<(Str
             None => Vec::new(),
         },
 
-        (Lang::Rust, "fn") => match name() {
+        (DisplayStyle::Rust, "fn") => match name() {
             Some(name) => {
                 let params = params();
                 let display = match field_text(node, "return_type", src).map(|t| squash(&t)) {
@@ -271,7 +271,7 @@ fn describe(node: Node, lang: Lang, src: &[u8], label: &'static str) -> Vec<(Str
         // An impl block has no name: the type it implements is its identity.
         // A trait impl is addressed as `Trait@Type` so inherent and trait
         // methods never collide.
-        (Lang::Rust, "impl") => {
+        (DisplayStyle::Rust, "impl") => {
             let Some(ty) = field_text(node, "type", src).map(|t| squash(&t)) else {
                 return Vec::new();
             };
@@ -285,7 +285,7 @@ fn describe(node: Node, lang: Lang, src: &[u8], label: &'static str) -> Vec<(Str
                 _ => vec![(ty.clone(), ty)],
             }
         }
-        (Lang::Rust, "field") => match name() {
+        (DisplayStyle::Rust, "field") => match name() {
             Some(name) => {
                 let ty = typed("type");
                 vec![(format!("{name}: {ty}"), name)]
@@ -293,11 +293,107 @@ fn describe(node: Node, lang: Lang, src: &[u8], label: &'static str) -> Vec<(Str
             None => Vec::new(),
         },
 
+        // TypeScript, Tsx, and JavaScript share a display style. JavaScript
+        // fields spell their name under `property` instead of `name`.
+        (DisplayStyle::TypeScript, "field") => match member_name(node, src) {
+            Some(name) => {
+                let display = match annotation(node, "type", src) {
+                    Some(ty) => format!("{name}: {ty}"),
+                    None => name.clone(),
+                };
+                vec![(display, name)]
+            }
+            None => Vec::new(),
+        },
+        (DisplayStyle::TypeScript, "fn" | "method") => match name() {
+            Some(name) => {
+                let params = params();
+                let display = match annotation(node, "return_type", src) {
+                    Some(ret) => format!("{name}{params}: {ret}"),
+                    None => format!("{name}{params}"),
+                };
+                vec![(display, name)]
+            }
+            None => Vec::new(),
+        },
+
+        (DisplayStyle::Go, "method") => match name() {
+            Some(name) => {
+                let segment = match go_receiver(node, src) {
+                    Some(receiver) => format!("{receiver}.{name}"),
+                    None => name.clone(),
+                };
+                vec![(go_signature(&name, node, src), segment)]
+            }
+            None => Vec::new(),
+        },
+        (DisplayStyle::Go, "fn") => match name() {
+            Some(name) => vec![(go_signature(&name, node, src), name)],
+            None => Vec::new(),
+        },
+        (DisplayStyle::Go, "field") => {
+            let ty = field_text(node, "type", src).map(|t| squash(&t));
+            match name() {
+                Some(name) => {
+                    let display = match &ty {
+                        Some(ty) => format!("{name}: {ty}"),
+                        None => name.clone(),
+                    };
+                    vec![(display, name)]
+                }
+                // An embedded field has no name of its own.
+                None => ty
+                    .map(|ty| (ty.clone(), ty))
+                    .into_iter()
+                    .collect::<Vec<_>>(),
+            }
+        }
+
         _ => match name() {
             Some(name) => vec![(name.clone(), name)],
             None => Vec::new(),
         },
     }
+}
+
+/// A member name. JavaScript class fields use `property`; every other
+/// declaration uses `name`.
+fn member_name(node: Node, src: &[u8]) -> Option<String> {
+    field_text(node, "name", src)
+        .or_else(|| field_text(node, "property", src))
+        .map(|name| squash(&name))
+}
+
+/// A TypeScript type annotation with the leading `:` removed.
+fn annotation(node: Node, field: &str, src: &[u8]) -> Option<String> {
+    let text = field_text(node, field, src).map(|t| squash(&t))?;
+    let text = text.trim_start_matches(':').trim_start();
+    (!text.is_empty()).then(|| text.to_string())
+}
+
+/// `name(params) result` for a Go function or method.
+fn go_signature(name: &str, node: Node, src: &[u8]) -> String {
+    let params = field_text(node, "parameters", src)
+        .map(|p| squash(&p))
+        .unwrap_or_else(|| "()".into());
+    match field_text(node, "result", src).map(|r| squash(&r)) {
+        Some(result) if !result.is_empty() => format!("{name}{params} {result}"),
+        _ => format!("{name}{params}"),
+    }
+}
+
+/// The receiver type of a Go method: `(p *Point)` -> `Point`.
+fn go_receiver(node: Node, src: &[u8]) -> Option<String> {
+    let receiver = node.child_by_field_name("receiver")?;
+    let mut cursor = receiver.walk();
+    let parameter = receiver
+        .children(&mut cursor)
+        .find(|child| child.kind() == "parameter_declaration")?;
+    let ty = field_text(parameter, "type", src).map(|t| squash(&t))?;
+    let ty = ty.strip_prefix('*').unwrap_or(&ty).trim_start();
+    let ty = ty.split('[').next().unwrap_or(ty);
+    let ty = ty.rsplit('.').next().unwrap_or(ty);
+    (!ty.is_empty()).then(|| ty.to_string())
 }
 
 fn field_text(node: Node, field: &str, src: &[u8]) -> Option<String> {

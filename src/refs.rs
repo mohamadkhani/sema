@@ -239,8 +239,9 @@ pub(crate) fn target_paths(lang: Lang, root: &Path) -> Result<Vec<PathBuf>> {
                 return Err(Failure::new(
                     USAGE,
                     format!(
-                        "unsupported file type: {}\nsupported: .java .rs",
-                        root.display()
+                        "unsupported file type: {}\nsupported: {}",
+                        root.display(),
+                        Lang::supported_extensions().join(" ")
                     ),
                 ));
             }
@@ -282,7 +283,8 @@ pub fn find_refs(target: &Resolved, root: &Path) -> Result<(Vec<Ref>, Stats)> {
     let paths = target_paths(lang, root)?;
 
     let name = last_segment(&target.entry.sym);
-    let allowed = allowed_kinds(target.entry.label);
+    let profile = lang.refs_profile();
+    let allowed = allowed_kinds(profile, target.entry.label);
 
     let mut stats = Stats::default();
     let mut refs = Vec::new();
@@ -311,18 +313,24 @@ pub fn find_refs(target: &Resolved, root: &Path) -> Result<(Vec<Ref>, Stats)> {
             .into_iter()
             .map(|(entry, _)| entry)
             .collect();
-        let facts = file_facts(&src, name);
-        let same_file = same_file(path, &target.src.path);
+        let facts = profile.exact.then(|| file_facts(&src, name));
+        let same_file = profile.exact && same_file(path, &target.src.path);
 
         for occurrence in occurrences(&src, name, allowed, is_type_like(target.entry.label)) {
             // A binding site (`let helper`, a parameter, a type parameter) is a
             // declaration, not a use. Listing it would invent a reference.
-            if facts.is_binding(occurrence.start, occurrence.end) {
+            if facts
+                .as_ref()
+                .is_some_and(|facts| facts.is_binding(occurrence.start, occurrence.end))
+            {
                 continue;
             }
             let uncertain = occurrence.uncertain;
             let enclosing = enclosing_entry(&decls, occurrence.start).cloned();
-            let exact = same_file && facts.is_exact(&target.entry, occurrence.start, uncertain);
+            let exact = same_file
+                && facts.as_ref().is_some_and(|facts| {
+                    facts.is_exact(&target.entry, occurrence.start, uncertain)
+                });
             refs.push(Ref {
                 path: path.clone(),
                 start: occurrence.start,
@@ -419,6 +427,7 @@ fn render(refs: &[Ref], stats: &Stats, lang: Lang, root: &Path) {
         Lang::Rust => {
             "exact only for same-file, unique, unshadowed types and top-level free functions; methods, fields, and cross-file sites are guess"
         }
+        _ => "every reference is guess; no resolution step is implemented for this language",
     };
     out.push_str(&format!("!labels ({}): {rule}\n", lang.name()));
     out.push_str(
@@ -459,15 +468,13 @@ pub(crate) fn last_segment(sym: &str) -> &str {
 }
 
 /// Node kinds that can carry a reference for one target category.
-fn allowed_kinds(label: &str) -> &'static [&'static str] {
+fn allowed_kinds(profile: crate::lang::RefProfile, label: &str) -> &'static [&'static str] {
     match label {
         "class" | "interface" | "enum" | "record" | "annotation" | "struct" | "trait" | "union"
-        | "type" => &["type_identifier", "identifier"],
-        "fn" | "method" | "ctor" => &["identifier", "field_identifier"],
-        "field" | "const" | "static" | "variant" | "constant" => {
-            &["identifier", "field_identifier"]
-        }
-        _ => &["identifier", "type_identifier", "field_identifier"],
+        | "type" => profile.type_kinds,
+        "fn" | "method" | "ctor" => profile.function_kinds,
+        "field" | "const" | "static" | "variant" | "constant" | "var" => profile.field_kinds,
+        _ => profile.other_kinds,
     }
 }
 
@@ -649,12 +656,7 @@ fn is_glob_import(text: &str) -> bool {
 }
 
 fn is_import_node(node: Node, lang: Lang) -> bool {
-    matches!(
-        (lang, node.kind()),
-        (Lang::Rust, "use_declaration" | "extern_crate_declaration")
-            | (Lang::Java, "import_declaration")
-            | (Lang::Java, "package_declaration")
-    )
+    lang.refs_profile().import_kinds.contains(&node.kind())
 }
 
 fn node_text<'a>(node: Node, src: &'a [u8]) -> Option<&'a str> {

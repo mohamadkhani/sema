@@ -247,10 +247,21 @@ fn main() -> ExitCode {
 
 fn run_langs(pretty: bool) -> Result<()> {
     for lang in Lang::ALL {
+        let capabilities = lang.capabilities().names().join(",");
         if pretty {
-            println!("{:<6} {}", lang.name(), lang.extensions().join(" "));
+            println!(
+                "{:<12} {:<14} {}",
+                lang.name(),
+                lang.extensions().join(","),
+                capabilities
+            );
         } else {
-            println!("{}:{}", lang.name(), lang.extensions().join(","));
+            println!(
+                "{}:{} {}",
+                lang.name(),
+                lang.extensions().join(","),
+                capabilities
+            );
         }
     }
     Ok(())

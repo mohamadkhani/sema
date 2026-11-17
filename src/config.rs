@@ -22,6 +22,14 @@ pub struct Config {
     pub rust: Option<LanguageConfig>,
     #[serde(default)]
     pub java: Option<LanguageConfig>,
+    #[serde(default)]
+    pub typescript: Option<LanguageConfig>,
+    #[serde(default)]
+    pub tsx: Option<LanguageConfig>,
+    #[serde(default)]
+    pub javascript: Option<LanguageConfig>,
+    #[serde(default)]
+    pub go: Option<LanguageConfig>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -69,6 +77,10 @@ impl Config {
         match lang {
             Lang::Java => self.java.as_ref(),
             Lang::Rust => self.rust.as_ref(),
+            Lang::TypeScript => self.typescript.as_ref(),
+            Lang::Tsx => self.tsx.as_ref(),
+            Lang::JavaScript => self.javascript.as_ref(),
+            Lang::Go => self.go.as_ref(),
         }
     }
 
