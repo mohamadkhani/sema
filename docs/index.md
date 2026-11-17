@@ -34,6 +34,7 @@ claim goes stale silently and misleads the next session.
 | [0003 — verification loop and `.codec.toml`](decisions/0003-verification-loop.md) | Structured diagnostics, verify-and-rollback, configured commands |
 | [0004 — diagnostic attribution and rollback safety](decisions/0004-diagnostic-attribution-and-rollback.md) | Workspace paths, spanless errors, pipe safety, concurrent rollback |
 | [0005 — reference labels and the syntax-only call graph](decisions/0005-reference-labels.md) | Exact/guess rule, prefilter measurements, call-graph limits |
+| [0006 — Java member references stay guess-only](decisions/0006-java-exact-labels.md) | Per-language label rule; no syntax-only promotion of Java members |
 
 ### Operations
 

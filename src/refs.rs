@@ -412,6 +412,15 @@ fn render(refs: &[Ref], stats: &Stats, lang: Lang, root: &Path) {
         .count();
     let guess = refs.len() - exact;
     out.push_str(&format!("!refs: {exact} exact, {guess} guess\n"));
+    let rule = match lang {
+        Lang::Java => {
+            "types can be exact under the same-file rule; methods, fields, constructors, and cross-file sites are guess until a language server resolves dispatch"
+        }
+        Lang::Rust => {
+            "exact only for same-file, unique, unshadowed types and top-level free functions; methods, fields, and cross-file sites are guess"
+        }
+    };
+    out.push_str(&format!("!labels ({}): {rule}\n", lang.name()));
     out.push_str(
         "!syntax-only: exact means one same-file, unqualified declaration with no shadowing or import; everything else is guess\n",
     );

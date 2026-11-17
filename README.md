@@ -348,6 +348,7 @@ src/apply.rs::direct_child:721 @25126-25138 guess
 src/call.rs::run_callees:130 @4685-4697 guess
 ...
 !refs: 1 exact, 12 guess
+!labels (rust): exact only for same-file, unique, unshadowed types and top-level free functions; methods, fields, and cross-file sites are guess
 !syntax-only: exact means one same-file, unqualified declaration with no shadowing or import; everything else is guess
 ```
 
@@ -361,8 +362,12 @@ type or a top-level free Rust function, exactly one declaration in the file has
 that name, no local binding or import shadows it, and the site is not a member
 access, qualified path, attribute, or macro token. Everything else is `guess`.
 Methods, constructors, fields, and constants are always `guess`, because their
-receiver types are not resolved. The summary counts both labels; `!errors` and
-`!skipped` mark files whose references may be missing.
+receiver types are not resolved. The rule is per language and every run states
+it in a `!labels (<lang>)` line: Java types can be exact, while Java members and
+cross-file sites stay guess until a language server resolves dispatch (see
+[decision 0006](docs/decisions/0006-java-exact-labels.md)). The summary counts
+both labels; `!errors` and `!skipped` mark files whose references may be
+missing.
 
 ### callers / callees
 

@@ -1,6 +1,6 @@
 # codec — project plan
 
-Status as of 2026-11-18, after M4 (`36aa992`, `2982ca7`), the pattern-dialect follow-up (`abdd618`), and `init` (`0bd09c6`).
+Status as of 2026-11-18, after M4 (`36aa992`, `2982ca7`), the pattern-dialect follow-up (`abdd618`), `init` (`0bd09c6`), and the Java label decision (`404f52f`).
 Repository: `the working copy` (Rust). `origin` is the upstream
 repository; `main` is the only long-lived branch.
 
@@ -254,6 +254,8 @@ Acceptance, all met:
   free Rust function, one declaration of the name in the file, no shadowing
   binding or import, and an unqualified, non-member, non-macro occurrence.
   Methods, fields, constructors, and cross-file sites are always `guess`.
+  Every run prints a `!labels (<lang>)` line; Java members stay guess-only
+  until a language server (decision 0006).
 - `callers` and `callees` restrict references to call positions, with `--depth`
   (default 1) and `--root`. BFS is cycle-safe and deduplicated; callees resolve
   only within the target's file, so a cross-file callee is a bare `guess` name.
@@ -310,6 +312,11 @@ Decided on 2026-11-17: checks and formatters are per-language commands in
 error diagnostics. See
 [`decisions/0003-verification-loop.md`](decisions/0003-verification-loop.md).
 
+Decided on 2026-11-18: Java member references stay `guess` until a
+language-server resolver. A same-file scope heuristic is not resolution, so it
+is not used. See
+[`decisions/0006-java-exact-labels.md`](decisions/0006-java-exact-labels.md).
+
 Decided on 2026-11-17: no cross-file index. A literal prefilter plus parsing
 only the files containing the name answers a 57-file reference query in 0.20 s
 (22 files parsed, 633 rows), so an index would be unearned. Reference labels
@@ -321,7 +328,7 @@ revisit the index only if a measured query is too slow.
 
 ```sh
 just lint    # cargo fmt --check + clippy -D warnings
-just test    # 180 integration tests
+just test    # 182 integration tests
 just dev-install
 ```
 
