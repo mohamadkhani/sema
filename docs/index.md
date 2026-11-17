@@ -23,7 +23,7 @@ claim goes stale silently and misleads the next session.
 
 | Page | Summary |
 |---|---|
-| [PLAN.md](PLAN.md) | Milestones, invariants, interface, open decisions, verification. Living page; M0 through M3 done, M4 next |
+| [PLAN.md](PLAN.md) | Milestones, invariants, interface, open decisions, verification. Living page; M0 through M4 done, M5 next |
 
 ### Decisions
 
@@ -33,6 +33,7 @@ claim goes stale silently and misleads the next session.
 | [0002 — edit transactions and the `apply` contract](decisions/0002-edit-transactions.md) | YAML ops, hash-pinned targets, all-or-nothing writes, formatter policy |
 | [0003 — verification loop and `.codec.toml`](decisions/0003-verification-loop.md) | Structured diagnostics, verify-and-rollback, configured commands |
 | [0004 — diagnostic attribution and rollback safety](decisions/0004-diagnostic-attribution-and-rollback.md) | Workspace paths, spanless errors, pipe safety, concurrent rollback |
+| [0005 — reference labels and the syntax-only call graph](decisions/0005-reference-labels.md) | Exact/guess rule, prefilter measurements, call-graph limits |
 
 ### Operations
 

@@ -7,10 +7,11 @@ gives it the declaration skeleton instead: names, signatures, line ranges, and a
 stable symbol path it can address later. The output is line-oriented and meant
 for a model, not for a human, though `--pretty` is there when you want to look.
 
-**Scope: read, edit, verify.** `outline`, `tree`, `show` and `find` read
-structure; `apply` writes it back through byte ranges inside a transaction;
-`check` turns compiler output into rows. The bet is that addressing code by
-symbol is cheaper and safer than grep-and-rewrite.
+**Scope: read, edit, verify, trace.** `outline`, `tree`, `show` and `find`
+read structure; `apply` writes it back through byte ranges inside a transaction;
+`check` turns compiler output into rows; `refs`, `callers` and `callees` label
+every answer `exact` or `guess`. The bet is that addressing code by symbol is
+cheaper and safer than grep-and-rewrite.
 
 ## Build
 
@@ -47,6 +48,9 @@ codec show --in <file> <symbol> [--sig] [--context N]
 codec find '<pattern>' [--in PATH] [--lang java|rust] [--limit N]
 codec apply [FILE] [--dry-run] [--verify] [--no-fmt]
 codec check [--parse-only] <path...>
+codec refs <target> [--root PATH]
+codec callers <target> [--depth N] [--root PATH]
+codec callees <target> [--depth N] [--root PATH]
 ```
 
 Global flag: `--pretty` adds indentation hints, full symbol paths, and line
@@ -171,7 +175,7 @@ lines always start with `!` and never replace a match row.
 
 Zero matches on a clean tree prints nothing and exits 0. `find` never resolves
 names: `foo($A)` matches a call shape, not the `foo` a compiler would choose.
-That claim belongs to M4. A bad pattern, including one with a syntax error
+That claim belongs to `refs`, which labels unresolved sites `guess`. A bad pattern, including one with a syntax error
 below a valid root, is a usage error (exit 2). Patterns are language specific;
 add `--lang` when a tree mixes languages and the pattern parses in only one.
 
@@ -296,6 +300,57 @@ missing command or tool is a usage error (exit 2). This repository's own
 `.codec.toml` is the example above. Java has no check command here, so use
 `--parse-only` for Java files.
 
+### refs
+
+```sh
+$ codec refs src/handle.rs::declarations --root src
+src/apply.rs::direct_child:721 @25126-25138 guess
+src/call.rs::run_callees:130 @4685-4697 guess
+...
+!refs: 1 exact, 12 guess
+!syntax-only: exact means one same-file, unqualified declaration with no shadowing or import; everything else is guess
+```
+
+`refs` lists the sites that use a declaration's name. It excludes the
+declaration itself, imports, attributes, and binding sites. `--root` defaults
+to `.`; only files of the target's language are scanned. A literal prefilter
+parses only files that contain the name: there is no index.
+
+`exact` is deliberately narrow: the site is in the same file, the target is a
+type or a top-level free Rust function, exactly one declaration in the file has
+that name, no local binding or import shadows it, and the site is not a member
+access, qualified path, attribute, or macro token. Everything else is `guess`.
+Methods, constructors, fields, and constants are always `guess`, because their
+receiver types are not resolved. The summary counts both labels; `!errors` and
+`!skipped` mark files whose references may be missing.
+
+### callers / callees
+
+```sh
+$ codec callers src/handle.rs::declarations --root src --depth 2
+src/apply.rs::direct_child:721 @25126-25138 guess
+...
+src/handle.rs::resolve_all:67 @2063-2075 exact
+  src/apply.rs::run:147 @4882-4891 guess
+!callers: 7 exact, 38 guess
+!syntax-only: call edges are approximate; overloads, trait dispatch, function pointers, and macros can break them
+```
+
+`callers` lists call sites of the target, indented two spaces per hop beyond
+the first. `callees` lists calls inside the target:
+
+```sh
+$ codec callees src/handle.rs::resolve_all --root src
+src/handle.rs::resolve_all:67 @2063-2075 exact -> src/handle.rs::declarations:46
+src/handle.rs::resolve_all:68 @2090-2099 guess -> into_iter
+...
+```
+
+`--depth` defaults to 1. `callees` resolves a callee only inside the target's
+file; a cross-file callee is a bare `guess` name, never an invented handle.
+Every call graph says it is syntax-only: overloads, trait dispatch, function
+pointers, and macros can break an edge.
+
 ## Handles
 
 A handle is `<file>::<symbol>`, and the symbol path is built from container
@@ -353,7 +408,7 @@ Two real files, full text versus `outline`. Token counts are estimated as
 | `tree-sitter/binding_rust/lib.rs` (4153 lines) | ~37.5k tok | ~5.6k tok | 6x |
 
 The same holds at project level. `codec tree src --depth 2` on this repo's own
-`src/` costs ~1.6k tokens against ~11.1k for the nine source files.
+`src/` costs ~5.3k tokens against ~44.7k for the fifteen source files.
 
 `find` was measured the same way: one query over a whole corpus, counting only
 what reaches stdout. The corpus is clap_builder's `src/` (57 files, 944,351
@@ -385,6 +440,20 @@ cargo JSON and 0.02 s with `--parse-only`. `apply --verify` adds the check's
 cost: about 2 ms for a shell check and about 0.45 s when the check is
 `cargo check`.
 
+`refs` uses a per-run name prefilter, not an index. On this repository's `src/`
+(15 files, 178,789 bytes), `refs` for `handle::declarations` parses 8 files and
+takes 35 ms. On clap_builder's `src/` (57 files, 944,351 bytes), `refs` for
+`Command.arg` parses 22 files and takes 0.20 s for 633 rows (97,644 bytes). A
+stored index is not justified at that size.
+
+Across all 447 declarations in `src/`, running `refs` for each gives 346 exact
+and 7,407 guess: 4.5% exact overall. Restricted to the 1,159 references of
+exact-eligible targets (types and top-level free functions), 346 are exact
+(29.9%): 40.2% for free functions and 20.3% for types. Methods, fields, and
+cross-file sites are guess by rule, which dominates the overall figure.
+`callers --depth 2` on `handle::declarations` takes 0.27 s for 45 rows;
+`callees` on `handle::resolve_all` takes 3 ms.
+
 ## Design rules
 
 - **Text is the source of truth.** The tree supplies addresses and ranges; it
@@ -395,6 +464,8 @@ cost: about 2 ms for a shell check and about 0.45 s when the check is
 - **Degrade locally.** A file with syntax errors still yields a partial
   outline; only genuinely structural queries fail, and they say why.
 - **No silent truncation.** Nothing is cut without a marker the caller can see.
+- **Labels carry confidence.** A reference is `exact` only under the narrow
+  same-file rule; everything unresolved is `guess`.
 
 ## Roadmap
 
@@ -405,6 +476,6 @@ cost: about 2 ms for a shell check and about 0.45 s when the check is
 | M1 (done) | `find` structural patterns, built on `ast_grep_core` |
 | M2 (done) | `apply`: atomic ops over byte ranges, hash-pinned, parse-validated, reformatted |
 | M3 (done) | `check`: structured diagnostics; `apply --verify` rolls back on errors |
-| M4 | `refs` with `exact` / `guess` labels, then `callers` and `callees` |
+| M4 (done) | `refs` with `exact` / `guess` labels, then `callers` and `callees` |
 | M5 | agent loop: budgets, structural compaction, replayable traces |
 | M6 | benchmark against `str_replace` and `apply_patch` |
