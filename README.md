@@ -242,7 +242,8 @@ requirements.
 `--verify` runs the configured check after writing, prints the diff and the
 diagnostics, and rolls every file back if any diagnostic is an error (exit 7).
 Warnings and notes keep the edit. It needs a `check` command and cannot be
-combined with `--dry-run`.
+combined with `--dry-run`. A file changed by another process during the check
+is not overwritten on rollback; `apply` exits 6 and names it.
 
 Known limits: a Java field declared as `String name, label;` cannot be edited
 one declarator at a time (exit 2); edit the declaration as a whole. Higher-level
@@ -265,9 +266,12 @@ command from `.codec.toml` runs, and its cargo JSON or
 source snippets, and box drawing never reach stdout.
 
 Rows are limited to the requested files; `!filtered: N` counts diagnostics
-outside them. Exit 0 means the check ran, not that it was clean: errors are
-rows. Exit 2 means the configuration or the tool failed. Configured diagnostics
-are printed relative to the `.codec.toml` directory.
+outside them. Paths are resolved against the config directory, the current
+directory, and a unique suffix among the requested files, so a cargo workspace
+member works. A diagnostic with no location is printed as `-:0-0`. Exit 0
+means the check ran, not that it was clean: errors are rows. Exit 2 means the
+configuration or the tool failed, including a non-zero exit with no error row.
+Configured diagnostics are printed relative to the `.codec.toml` directory.
 
 `apply --verify` calls the same check after writing, so the diff and the
 diagnostics arrive together and a failed verification restores the original

@@ -1,6 +1,6 @@
 # codec — project plan
 
-Status as of 2026-11-17, after M3 (commits `774d91a`, `67d7f59`).
+Status as of 2026-11-17, after M3 (commits `774d91a`, `67d7f59`, `fa66fda`).
 Repository: `the working copy` (Rust). `origin` is the upstream
 repository; `main` is the only long-lived branch.
 
@@ -205,12 +205,15 @@ A Java multi-declarator field must be edited as a whole.
   command or tool is a usage error. Configured formatters read stdin and write
   stdout, so `--dry-run` still writes nothing.
 - Diagnostics are limited to the requested files; `!filtered` counts the rest.
-  Errors outside the changed files do not trigger rollback.
+  Errors outside the changed files do not trigger rollback. Workspace-relative
+  paths and spanless cargo errors are attributed rather than dropped.
+- A checker that exits non-zero without an error row is a tool failure. A file
+  changed during verification is not overwritten on rollback (exit 6).
 - For a type error, `cargo check` prints 416 bytes against codec's 45-byte row
   (9x). `check src` takes 0.47 s warm with cargo JSON and 0.02 s with
   `--parse-only`. `apply --verify` adds about 2 ms for a shell check or about
   0.45 s for `cargo check`.
-- 109 integration tests pass; `clippy -D warnings` clean.
+- 123 integration tests pass; `clippy -D warnings` clean.
 
 Not done: JSON or SARIF output, per-file config across projects, and
 cross-file diagnostic attribution. A checker that emits a shape other than the
@@ -271,7 +274,7 @@ error diagnostics. See
 
 ```sh
 just lint    # cargo fmt --check + clippy -D warnings
-just test    # 109 integration tests
+just test    # 123 integration tests
 just dev-install
 ```
 
