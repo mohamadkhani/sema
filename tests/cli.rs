@@ -4119,3 +4119,42 @@ fn init_generated_java_config_runs_check() {
         run.stderr
     );
 }
+
+#[test]
+fn refs_java_states_the_per_language_rule() {
+    let run = codec(&[
+        "refs",
+        "fixtures/Foo.java::Foo.total:14",
+        "--root",
+        "fixtures/Foo.java",
+    ]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.contains("!labels (java):"), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("methods, fields, constructors"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains("until a language server"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn refs_rust_states_the_per_language_rule() {
+    let run = codec(&[
+        "refs",
+        "fixtures/point.rs::Point.total",
+        "--root",
+        "fixtures/point.rs",
+    ]);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.contains("!labels (rust):"), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("top-level free functions"),
+        "{}",
+        run.stdout
+    );
+}
