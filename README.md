@@ -40,6 +40,7 @@ just show fixtures/Foo.java::Foo.total
 ## Commands
 
 ```sh
+codec init [PATH] [--force]
 codec langs
 codec outline <file> [--depth N] [--kind method,field,...]
 codec tree [PATH] [--depth N] [--kind method,field,...]
@@ -58,6 +59,22 @@ numbers in `show`.
 
 Help and error output are colored on a terminal, plain when piped, and plain
 whenever `NO_COLOR` is set. Agent output never carries ANSI codes.
+
+### init
+
+```sh
+$ codec init
+wrote .codec.toml (rust, java)
+```
+
+`init` detects the supported languages under `PATH` (default `.`) and writes a
+starter `.codec.toml` with a `check` and `format` command for each. Every other
+command works without the file: the config adds a real `check`, `apply --verify`,
+and a formatter choice.
+
+An existing file is never overwritten without `--force` (exit 2). If no
+supported file is found, `init` writes nothing and exits 1. It creates only
+`.codec.toml`.
 
 ### outline
 
@@ -304,8 +321,10 @@ files.
 
 ## Configuration
 
-`.codec.toml` names the per-language commands. Discovery walks up from the
-target file (or the first requested path) to the filesystem root:
+`.codec.toml` names the per-language commands. `codec init` writes a starter for
+the languages it finds; edit the commands for the project's build. Discovery
+walks up from the target file (or the first requested path) to the filesystem
+root:
 
 ```toml
 [rust]

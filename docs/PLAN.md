@@ -1,6 +1,6 @@
 # codec — project plan
 
-Status as of 2026-11-18, after M4 (`36aa992`, `2982ca7`) and the pattern-dialect follow-up (`abdd618`).
+Status as of 2026-11-18, after M4 (`36aa992`, `2982ca7`), the pattern-dialect follow-up (`abdd618`), and `init` (`0bd09c6`).
 Repository: `the working copy` (Rust). `origin` is the upstream
 repository; `main` is the only long-lived branch.
 
@@ -51,6 +51,7 @@ codec find '<pattern>' [--in PATH] [--lang java|rust] [--limit N]
 codec apply [FILE] [--dry-run] [--verify] [--no-fmt]
 codec check [--parse-only] <path...>
 codec refs <target> [--root PATH]
+codec init [PATH] [--force]
 codec callers <target> [--depth N] [--root PATH]
 codec callees <target> [--depth N] [--root PATH]
 ```
@@ -64,9 +65,11 @@ import. Methods, fields, constructors, macros, and every cross-file site are
 
 Checks and formatters come from `.codec.toml`, discovered upward from the
 target file or the first requested path. Both commands are optional; a missing
-command or tool is a usage error. This repository's file configures Rust
-`check = "cargo check --quiet --message-format=json"` and a rustfmt `format`
-command.
+command or tool is a usage error. `codec init [PATH] [--force]` writes a starter
+for the languages under PATH; it refuses an existing file without `--force` and
+writes nothing when no supported file is found. This repository's file
+configures Rust `check = "cargo check --quiet --message-format=json"` and a
+rustfmt `format` command.
 
 Handle grammar:
 
@@ -318,7 +321,7 @@ revisit the index only if a measured query is too slow.
 
 ```sh
 just lint    # cargo fmt --check + clippy -D warnings
-just test    # 173 integration tests
+just test    # 180 integration tests
 just dev-install
 ```
 
