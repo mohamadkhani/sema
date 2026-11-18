@@ -76,6 +76,14 @@ path::enclosing:line @start-end exact|guess
 over call sites inside the target. Both are cycle-safe and deduplicated, and
 `--depth` (default 1) indents two spaces per hop. `--root` scopes the scan.
 
+The call graph is receiver-blind: edges match the callee's name, so a target
+named `of` matches every `of(` call whatever its receiver. A `callers` row
+carries the receiver spelled at the call site (`... guess on List`), so noisy
+rows are separable: `--receiver NAME` keeps only rows whose receiver is spelled
+exactly as `NAME` and reports how many rows it dropped, and the unfiltered
+summary groups rows by receiver. This reports the noise instead of resolving
+it; a receiver-exact answer stays `find` with the receiver in the pattern.
+
 A callee is resolved only within the target's file: a unique name among that
 file's declarations becomes a handle, labelled by the same exact rule. A
 cross-file callee is a bare `guess` name; no handle is invented. A Java

@@ -50,7 +50,7 @@ codec find '<pattern>' [--in PATH] [--lang java|rust|typescript|tsx|javascript|g
 codec apply [FILE] [--dry-run] [--verify] [--no-fmt]
 codec check [--parse-only] <path...>
 codec refs <target> [--root PATH]
-codec callers <target> [--depth N] [--root PATH]
+codec callers <target> [--depth N] [--root PATH] [--receiver NAME]
 codec callees <target> [--depth N] [--root PATH]
 ```
 
@@ -478,16 +478,19 @@ not scanned.
 
 ```sh
 $ codec callers src/handle.rs::declarations --root src --depth 2
-src/apply.rs::direct_child:721 @25126-25138 guess
+src/apply.rs::direct_child:756 @26645-26657 guess on handle
+src/apply.rs::missing_target:783 @27663-27675 guess on handle
 ...
 src/handle.rs::resolve_all:67 @2063-2075 exact
-  src/apply.rs::run:147 @4882-4891 guess
-!callers: 7 exact, 38 guess
+  src/apply.rs::run:147 @4882-4891 guess on handle
+!callers: 7 exact, 41 guess; receivers: Failure 17, handle 11, - 8, refs 3, ...
 !syntax-only: call edges are approximate; overloads, trait dispatch, function pointers, and macros can break them
 ```
 
 `callers` lists call sites of the target, indented two spaces per hop beyond
-the first. `callees` lists calls inside the target:
+the first. Every row carries the receiver spelled at the call site
+(`... guess on handle`); a call with no spelled receiver has no suffix. `callees`
+lists calls inside the target:
 
 ```sh
 $ codec callees src/handle.rs::resolve_all --root src
@@ -495,6 +498,16 @@ src/handle.rs::resolve_all:67 @2063-2075 exact -> src/handle.rs::declarations:46
 src/handle.rs::resolve_all:68 @2090-2099 guess -> into_iter
 ...
 ```
+
+The call graph is receiver-blind: it matches the callee's name, so a target
+named `of` answers for every `of(` call whatever its receiver (`List.of`,
+`Map.of`, `Optional.of`, ...). The receiver suffix makes those rows separable,
+`--receiver NAME` keeps only the rows whose receiver is spelled exactly as
+`NAME` and reports how many rows it dropped, and without the filter the
+summary groups rows by receiver (`; receivers: ...`, unqualified calls as
+`-`) so a noisy answer is visible as such. A receiver-exact query belongs to
+`find`: `codec find 'PostingPlan.of($$$A)' --lang java` matches the receiver
+structurally and answers "who calls exactly this method" today.
 
 `--depth` defaults to 1. `callees` resolves a callee only inside the target's
 file; a cross-file callee is a bare `guess` name, never an invented handle.
