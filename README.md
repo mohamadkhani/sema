@@ -484,7 +484,7 @@ src/apply.rs::missing_target:783 @27663-27675 guess on handle
 src/handle.rs::resolve_all:67 @2063-2075 exact
   src/apply.rs::run:147 @4882-4891 guess on handle
 !callers: 7 exact, 41 guess; receivers: Failure 17, handle 11, - 8, refs 3, ...
-!syntax-only: call edges are approximate; overloads, trait dispatch, function pointers, and macros can break them
+!syntax-only: call edges are approximate; overloads, trait or interface dispatch, function pointers, inheritance, and macros can break them
 ```
 
 `callers` lists call sites of the target, indented two spaces per hop beyond
@@ -511,8 +511,8 @@ structurally and answers "who calls exactly this method" today.
 
 `--depth` defaults to 1. `callees` resolves a callee only inside the target's
 file; a cross-file callee is a bare `guess` name, never an invented handle.
-Every call graph says it is syntax-only: overloads, trait dispatch, function
-pointers, and macros can break an edge.
+Every call graph says it is syntax-only: overloads, trait or interface
+dispatch, function pointers, inheritance, and macros can break an edge.
 
 Call graphs are available for Java and Rust. TypeScript, Tsx, JavaScript, and
 Go exit 2 with `missing capability: calls` and point at `refs`.

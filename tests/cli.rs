@@ -3359,7 +3359,7 @@ fn graph_rows(stdout: &str) -> Vec<&str> {
         .collect()
 }
 
-const SYNTAX_ONLY: &str = "!syntax-only: call edges are approximate; overloads, trait dispatch, function pointers, and macros can break them";
+const SYNTAX_ONLY: &str = "!syntax-only: call edges are approximate; overloads, trait or interface dispatch, function pointers, inheritance, and macros can break them";
 
 #[test]
 fn callers_lists_direct_callers() {

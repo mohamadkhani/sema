@@ -16,7 +16,7 @@ use crate::refs::{self, Label, Ref, Resolved, Stats};
 use crate::source::Source;
 use crate::tree::Entry;
 
-const SYNTAX_ONLY: &str = "!syntax-only: call edges are approximate; overloads, trait dispatch, function pointers, and macros can break them";
+const SYNTAX_ONLY: &str = "!syntax-only: call edges are approximate; overloads, trait or interface dispatch, function pointers, inheritance, and macros can break them";
 
 /// `codec callers <target> [--depth N] [--root PATH] [--receiver NAME]`.
 pub fn run_callers(target: &str, depth: usize, root: &Path, receiver: Option<&str>) -> Result<()> {

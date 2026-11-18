@@ -93,7 +93,7 @@ constructor.
 Every call graph prints:
 
 ```
-!syntax-only: call edges are approximate; overloads, trait dispatch, function pointers, and macros can break them
+!syntax-only: call edges are approximate; overloads, trait or interface dispatch, function pointers, inheritance, and macros can break them
 ```
 
 ## Ratio
