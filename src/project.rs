@@ -14,7 +14,7 @@ use crate::tree::{self, Entry};
 
 pub struct Options<'a> {
     /// How many declaration levels to print under each file. `0` means files
-    /// only.
+    /// only. Counts include declarations below the printed depth.
     pub depth: usize,
     /// Labels to keep, e.g. `method,fn`. Counts follow the filter.
     pub kinds: Option<Vec<&'a str>>,
@@ -37,42 +37,44 @@ pub fn run(root: &Path, opts: &Options) -> Result<()> {
     };
 
     // Parsing dominates the cost, and files are independent.
-    let rows: Vec<(PathBuf, Vec<Entry>, usize)> = paths
+    let rows: Vec<(PathBuf, Vec<Entry>, usize, usize)> = paths
         .par_iter()
         .filter_map(|path| {
             let src = Source::load(path).ok()?;
             let errors = src.error_count();
-            let mut decls = Vec::new();
-            if opts.depth > 0 {
-                tree::walk(
-                    src.tree.root_node(),
-                    src.bytes(),
-                    src.lang,
-                    Some(opts.depth - 1),
-                    &mut |entry, _| {
-                        if let Some(kinds) = &opts.kinds
-                            && !kinds.contains(&entry.label)
-                        {
-                            return;
-                        }
-                        decls.push(entry.clone());
-                    },
-                );
-            }
-            Some((path.clone(), decls, errors))
+            let mut shown = Vec::new();
+            let mut count = 0;
+            tree::walk(
+                src.tree.root_node(),
+                src.bytes(),
+                src.lang,
+                None,
+                &mut |entry, _| {
+                    if let Some(kinds) = &opts.kinds
+                        && !kinds.contains(&entry.label)
+                    {
+                        return;
+                    }
+                    count += 1;
+                    if entry.depth < opts.depth {
+                        shown.push(entry.clone());
+                    }
+                },
+            );
+            Some((path.clone(), shown, count, errors))
         })
         .collect();
 
     let mut root_dir = Dir::default();
     let root_label = root.display().to_string();
-    for (path, decls, errors) in rows {
+    for (path, decls, count, errors) in rows {
         let base = if single {
             path.parent().unwrap_or(Path::new(""))
         } else {
             root
         };
         let rel = path.strip_prefix(base).unwrap_or(&path);
-        insert(&mut root_dir, rel, decls, errors);
+        insert(&mut root_dir, rel, decls, count, errors);
     }
 
     let totals = root_dir.totals();
@@ -108,7 +110,10 @@ struct Dir {
 
 struct FileRow {
     name: String,
+    /// Declarations printed under this file, already limited by `--depth`.
     decls: Vec<Entry>,
+    /// Every declaration in the file, including those below the printed depth.
+    count: usize,
     errors: usize,
 }
 
@@ -148,7 +153,7 @@ impl Dir {
         let mut totals = Totals::default();
         for file in &self.files {
             totals.files += 1;
-            totals.decls += file.decls.len();
+            totals.decls += file.count;
             totals.errors += file.errors;
         }
         for dir in self.dirs.values() {
@@ -161,7 +166,7 @@ impl Dir {
     }
 }
 
-fn insert(dir: &mut Dir, rel: &Path, decls: Vec<Entry>, errors: usize) {
+fn insert(dir: &mut Dir, rel: &Path, decls: Vec<Entry>, count: usize, errors: usize) {
     let Some(name) = rel.file_name().and_then(|name| name.to_str()) else {
         return;
     };
@@ -176,6 +181,7 @@ fn insert(dir: &mut Dir, rel: &Path, decls: Vec<Entry>, errors: usize) {
     current.files.push(FileRow {
         name: name.to_string(),
         decls,
+        count,
         errors,
     });
 }
@@ -192,8 +198,8 @@ fn render_dir(dir: &Dir, level: usize, opts: &Options, out: &mut String) {
         let mut line = format!(
             "{indent}{} ({} {}",
             file.name,
-            file.decls.len(),
-            plural(file.decls.len(), "decl", "decls")
+            file.count,
+            plural(file.count, "decl", "decls")
         );
         if file.errors > 0 {
             line.push_str(&format!(", !{}", file.errors));

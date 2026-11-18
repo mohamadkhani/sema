@@ -187,7 +187,8 @@ Acceptance, all met:
 - `tree` walks with gitignore rules, parses files in parallel (57 files in
   94 ms), and prints directory aggregates.
 - `--depth` counts declaration levels, not directory levels.
-- Counts always describe what the filter would print.
+- Counts cover each file's whole declaration tree, including declarations below
+  the printed depth, so a files-only view never implies an empty file.
 
 ### M1 — `find` (done)
 

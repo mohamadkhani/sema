@@ -468,11 +468,11 @@ fn tree_summarizes_a_directory() {
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
         run.stdout
-            .starts_with("fixtures @ 7 files, 19 decls, 2 errors"),
+            .starts_with("fixtures @ 7 files, 44 decls, 2 errors"),
         "{}",
         run.stdout
     );
-    assert!(run.stdout.contains("Foo.java (1 decl)"), "{}", run.stdout);
+    assert!(run.stdout.contains("Foo.java (9 decls)"), "{}", run.stdout);
     assert!(
         run.stdout.contains("broken.rs (1 decl, !2)"),
         "{}",
@@ -487,8 +487,39 @@ fn tree_summarizes_a_directory() {
 fn tree_depth_zero_lists_files_only() {
     let run = codec(&["tree", "fixtures", "--depth", "0"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
-    assert!(run.stdout.contains("Foo.java (0 decls)"), "{}", run.stdout);
+    assert!(run.stdout.contains("Foo.java (9 decls)"), "{}", run.stdout);
     assert!(!run.stdout.contains("class Foo"), "{}", run.stdout);
+}
+
+#[test]
+fn tree_counts_every_declaration_at_every_depth() {
+    for (depth, container, member) in [("0", false, false), ("1", true, false), ("2", true, true)] {
+        let run = codec(&["tree", "fixtures", "--depth", depth]);
+        assert_eq!(run.code, 0, "{}", run.stderr);
+        assert!(
+            run.stdout
+                .starts_with("fixtures @ 7 files, 44 decls, 2 errors"),
+            "depth {depth}:\n{}",
+            run.stdout
+        );
+        assert!(
+            run.stdout.contains("Foo.java (9 decls)"),
+            "depth {depth}:\n{}",
+            run.stdout
+        );
+        assert_eq!(
+            run.stdout.contains("class Foo"),
+            container,
+            "depth {depth}:\n{}",
+            run.stdout
+        );
+        assert_eq!(
+            run.stdout.contains("field count: int:7"),
+            member,
+            "depth {depth}:\n{}",
+            run.stdout
+        );
+    }
 }
 
 #[test]
@@ -529,7 +560,7 @@ fn tree_on_a_single_file_works() {
     let run = codec(&["tree", "fixtures/Foo.java", "--depth", "2"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
-        run.stdout.contains("fixtures/Foo.java @ 1 file, 8 decls"),
+        run.stdout.contains("fixtures/Foo.java @ 1 file, 9 decls"),
         "{}",
         run.stdout
     );
@@ -4777,18 +4808,18 @@ fn tree_lists_a_mixed_language_directory() {
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
         run.stdout
-            .starts_with("fixtures @ 7 files, 19 decls, 2 errors"),
+            .starts_with("fixtures @ 7 files, 44 decls, 2 errors"),
         "{}",
         run.stdout
     );
     for file in [
         "App.tsx (1 decl)",
-        "Foo.java (1 decl)",
-        "Point.ts (3 decls)",
+        "Foo.java (9 decls)",
+        "Point.ts (9 decls)",
         "broken.rs (1 decl, !2)",
-        "point.go (4 decls)",
-        "point.rs (6 decls)",
-        "tool.js (3 decls)",
+        "point.go (6 decls)",
+        "point.rs (13 decls)",
+        "tool.js (5 decls)",
     ] {
         assert!(run.stdout.contains(file), "missing {file}:\n{}", run.stdout);
     }

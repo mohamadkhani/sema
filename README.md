@@ -167,30 +167,30 @@ a final `!errors: N` row.
 
 ```sh
 $ codec tree fixtures
-fixtures @ 7 files, 19 decls, 2 errors
+fixtures @ 7 files, 44 decls, 2 errors
   App.tsx (1 decl)
     fn App():3-6
-  Foo.java (1 decl)
+  Foo.java (9 decls)
     class Foo:6-31
-  Point.ts (3 decls)
+  Point.ts (9 decls)
     interface Shape:1-4
     class Point:6-18
     fn parse(input: string): number:20-22
   broken.rs (1 decl, !2)
     fn good(a: i32) -> i32:1-3
-  point.go (4 decls)
+  point.go (6 decls)
     type Point:5-8
     method Area() int:10-12
     method Move(dx int):14-16
     fn Parse(input string) (Point, error):18-22
-  point.rs (6 decls)
+  point.rs (13 decls)
     const LIMIT:3
     struct Point:5-8
     impl Point:10-22
     impl fmt::Display for Point:24-28
     trait Shape:30-35
     fn parse(input: &str) -> Option<u32>:37-39
-  tool.js (3 decls)
+  tool.js (5 decls)
     fn greet(name):1-3
     const answer:5
     class Counter:7-16
@@ -201,8 +201,10 @@ only supported extensions parsed. Files are parsed in parallel, so a 57-file
 crate takes under 100 ms.
 
 `--depth` counts declaration levels under each file: `0` prints files only, `1`
-(the default) prints containers, `2` adds their members. Counts always describe
-what the filter would print, so `--kind fn` reports function counts only.
+(the default) prints containers, `2` adds their members. Counts cover the whole
+file even below the printed depth, so `--depth 0` still reports what each file
+contains while printing no declarations. `--kind` limits both the printed rows
+and the counts.
 
 A file with syntax errors keeps its row and its declarations, marked with `!N`.
 
