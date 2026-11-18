@@ -99,12 +99,41 @@ grammar parses simple JSX without errors, so a `.js` file may not carry
 ```sh
 $ codec init
 wrote .codec.toml (java, rust)
+check and format are guesses (detected: Gradle build (build.gradle.kts), google-java-format); edit them in .codec.toml
 ```
 
 `init` detects the supported languages under `PATH` (default `.`) and writes a
 starter `.codec.toml` with a `check` and `format` command for each detected
-language. The config adds a real `check`, a formatter choice, and `apply
---verify` where apply is supported.
+language. Every command is a guess from the build files at or above the target,
+every guess is labelled in a comment saying what it assumed and what to edit,
+and the second output line names the detections.
+
+`check` detection, in order:
+
+| Language | Detected | `check` |
+|---|---|---|
+| java | `gradlew` or `build.gradle(.kts)` | `./gradlew compileJava --console=plain -q` (`gradle` without the wrapper); whole-project, `{file}` is unavailable |
+| java | `mvnw` or `pom.xml` | `./mvnw -q compile` (`mvn` without the wrapper); whole-project, `{file}` is unavailable |
+| java | no build tool | `javac -Xlint:all -d target/codec-check {file}`; one file has no classpath, so imports fail — the comment says to add `-cp` or the project's build command |
+| rust | — | `cargo check --quiet --message-format=json` |
+| typescript, tsx | — | `npx tsc --noEmit` |
+| javascript | — | `npx eslint .` |
+| go | — | `go vet ./...` |
+
+`format` detection for java, in order of preference:
+
+| Detected | `format` |
+|---|---|
+| `google-java-format`, `googleJavaFormat`, or `fmt-maven-plugin` in the build | google-java-format, driven through a temp file because the CLI reads files, not stdin; its CLI must be on `PATH` |
+| `spotless` in the build | `cat`: Spotless reformats in place and cannot be codec's stdin/stdout `format`, so the body passes through unchanged instead of falling back to clang-format. Format with the project's spotless task after `apply`, or use `apply --no-fmt` |
+| `.clang-format` | `clang-format -style=file`, which reads it |
+| none | clang-format with codec's built-in 4-space style; the comment says it is a fallback to replace |
+
+Rust uses `rustfmt`, which reads the nearest `rustfmt.toml`; Go uses `gofmt`;
+TypeScript, Tsx, and JavaScript use `prettier --stdin-filepath {file}`, which
+reads the project's prettier config. Only the javac fallback can fail on a
+normal file: `apply --verify` prints `!hint` when the reported errors look like
+unresolved imports or a missing classpath rather than bad syntax.
 
 An existing file is never overwritten without `--force` (exit 2). If no
 supported file is found, `init` writes nothing and exits 1. It creates only
@@ -343,7 +372,9 @@ requirements.
 
 `--verify` runs the configured check after writing, prints the diff and the
 diagnostics, and rolls every file back if any diagnostic is an error (exit 7).
-Warnings and notes keep the edit. It needs a `check` command and cannot be
+When the errors look like unresolved imports or a missing classpath rather than
+bad syntax, the report carries a `!hint` naming the likely cause. Warnings and
+notes keep the edit. It needs a `check` command and cannot be
 combined with `--dry-run`. A file changed by another process during the check
 is not overwritten on rollback; `apply` exits 6 and names it.
 
