@@ -167,6 +167,16 @@ fn symbol_hash(path: &Path, symbol: &str) -> String {
     header_hash(first_header(&run.stdout)).to_string()
 }
 
+/// The declaration body as `show` prints it: everything below the header,
+/// ready to paste into a `replace` op.
+fn shown_body(path: &Path, symbol: &str) -> String {
+    let run = codec(&["show", &format!("{}::{symbol}", path.display())]);
+    assert_eq!(run.code, 0, "show failed: {}", run.stderr);
+    let body: Vec<&str> = run.stdout.lines().skip(1).collect();
+    assert!(!body.is_empty(), "show printed no body");
+    format!("{}\n", body.join("\n"))
+}
+
 /// One op in the envelope, with a `body` block scalar indented for YAML.
 fn op_yaml(
     kind: &str,
@@ -2032,6 +2042,115 @@ fn apply_formats_a_java_text_block_without_changing_it() {
     assert!(
         written.contains("\"\"\"\n  text\n\"\"\""),
         "the text block changed during formatting:\n{written}"
+    );
+}
+
+#[test]
+fn apply_replacing_a_java_text_block_with_the_shown_body_is_idempotent() {
+    let dir = TempDir::new("text-block-round-trip");
+    let file = dir.write(
+        "Repo.java",
+        "interface Repo {\n    @Query(\"\"\"\n            select 1\n            \"\"\")\n    int q();\n}\n",
+    );
+    let original = read(&file);
+    let body = shown_body(&file, "Repo.q");
+    let yaml = transaction(&[op_yaml(
+        "replace",
+        &file,
+        "Repo.q",
+        &symbol_hash(&file, "Repo.q"),
+        Some(&body),
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(
+        read(&file),
+        original,
+        "a copied text-block body changed indentation"
+    );
+}
+
+#[test]
+fn apply_replacing_a_local_text_block_with_the_shown_body_is_idempotent() {
+    let dir = TempDir::new("text-block-local-round-trip");
+    let file = dir.write(
+        "Repo.java",
+        "class Repo {\n    String q() {\n        return \"\"\"\n                select 1\n                \"\"\";\n    }\n}\n",
+    );
+    let original = read(&file);
+    let body = shown_body(&file, "Repo.q");
+    let yaml = transaction(&[op_yaml(
+        "replace",
+        &file,
+        "Repo.q",
+        &symbol_hash(&file, "Repo.q"),
+        Some(&body),
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(
+        read(&file),
+        original,
+        "a copied local text-block body changed indentation"
+    );
+}
+
+#[test]
+fn apply_lands_a_column_zero_java_text_block_at_the_target_indent() {
+    let dir = TempDir::new("text-block-column-zero");
+    let file = dir.write(
+        "Repo.java",
+        "interface Repo {\n    @Query(\"\"\"\n            select 1\n            \"\"\")\n    int q();\n}\n",
+    );
+    let yaml = transaction(&[op_yaml(
+        "replace",
+        &file,
+        "Repo.q",
+        &symbol_hash(&file, "Repo.q"),
+        Some("@Query(\"\"\"\n        select 1\n        \"\"\")\nint q();\n"),
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(
+        read(&file),
+        "interface Repo {\n    @Query(\"\"\"\n        select 1\n        \"\"\")\n    int q();\n}\n",
+        "the declaration did not land at the target indentation, or the text block moved"
+    );
+}
+
+#[test]
+fn apply_changing_only_the_text_block_keeps_the_declaration_indentation() {
+    let dir = TempDir::new("text-block-content-change");
+    let file = dir.write(
+        "Repo.java",
+        "interface Repo {\n    @Query(\"\"\"\n            select 1\n            \"\"\")\n    int q();\n}\n",
+    );
+    let body = shown_body(&file, "Repo.q").replace("select 1", "select 2");
+    let yaml = transaction(&[op_yaml(
+        "replace",
+        &file,
+        "Repo.q",
+        &symbol_hash(&file, "Repo.q"),
+        Some(&body),
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(
+        read(&file),
+        "interface Repo {\n    @Query(\"\"\"\n            select 2\n            \"\"\")\n    int q();\n}\n",
+        "a text-block content change must not move the declaration"
     );
 }
 

@@ -9,10 +9,12 @@
 //! Plans are keyed by the canonical path, so two spellings of one file merge
 //! into one plan and a symlink is written through, not replaced. Inserted text
 //! uses the file's own line ending. A body whose string or char literals cross
-//! a line is inserted verbatim, because re-indenting it line by line would
-//! insert spaces into the literal value; the formatter then normalizes the
-//! surrounding code, and with `--no-fmt` the content is correct but its
-//! indentation may be flat.
+//! a line keeps the literal's own lines verbatim, because re-indenting them
+//! would insert spaces into the literal value: the lines after the one holding
+//! the opening delimiter, through the one holding the closing delimiter, are
+//! copied through unchanged. Every other line, including the declaration's
+//! first line, is re-indented to the target, so `show` output re-applies with
+//! an empty diff.
 //!
 //! Formatting uses the command `format` from the nearest `.codec.toml` when
 //! one is configured for the file's language; otherwise the built-in
@@ -1284,17 +1286,72 @@ fn line_ending(text: &str) -> &'static str {
 
 /// Prepare one op body for insertion at `indent`.
 ///
-/// A body with a literal that crosses a line is inserted verbatim: prefixing
-/// every line would change the literal's value, and no line-based rewrite can
-/// tell which lines are inside a literal. The formatter normalizes the code
-/// around it.
+/// Every line is re-indented like `reindent`, except the lines a multi-line
+/// literal owns: re-indenting those would change the literal's value. They are
+/// copied through unchanged, and the formatter normalizes the code around them.
 fn insert_body(body: &str, indent: &str, lang: Lang, newline: &str) -> String {
-    let text = if has_multiline_literal(body, lang) {
-        strip_trailing_break(body).to_string()
-    } else {
+    let spans = multiline_literal_lines(body, lang);
+    let text = if spans.is_empty() {
         reindent(body, indent)
+    } else {
+        reindent_around_literals(body, indent, &spans)
     };
     with_newline(&text, newline)
+}
+
+/// Re-indent `body` like `reindent`, but copy a multi-line literal's own lines
+/// through unchanged.
+///
+/// `spans` are inclusive line ranges from `multiline_literal_lines`. The first
+/// line of a span holds the opening delimiter; its leading whitespace is code,
+/// so it is re-indented like any other line. The lines after it, through the
+/// one holding the closing delimiter, are literal text and keep their bytes.
+fn reindent_around_literals(body: &str, indent: &str, spans: &[(usize, usize)]) -> String {
+    let body = strip_trailing_break(body);
+    let lines: Vec<&str> = body.split('\n').collect();
+    let mut verbatim = vec![false; lines.len()];
+    for &(start, end) in spans {
+        for flag in verbatim.iter_mut().take(end + 1).skip(start + 1) {
+            *flag = true;
+        }
+    }
+
+    let code: Vec<&str> = lines
+        .iter()
+        .enumerate()
+        .filter(|(index, line)| !verbatim[*index] && !line.trim().is_empty())
+        .map(|(_, line)| *line)
+        .collect();
+    let first_indent = code.first().map_or("", |line| leading_ws(line));
+    let last_indent = code.last().map_or("", |line| leading_ws(line));
+    // The `show`-copied shape from `reindent`: the first line lost its indent,
+    // the last still carries it.
+    let copied = first_indent.is_empty() && !last_indent.is_empty();
+    let mut common: Option<&str> = if copied { Some(last_indent) } else { None };
+    if !copied {
+        for line in &code {
+            let leading = leading_ws(line);
+            common = Some(match common {
+                Some(prefix) => common_prefix(prefix, leading),
+                None => leading,
+            });
+        }
+    }
+    let common = common.unwrap_or("");
+
+    let mut out = String::new();
+    for (index, line) in lines.iter().enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        if verbatim[index] {
+            out.push_str(line);
+        } else if !line.trim().is_empty() {
+            out.push_str(indent);
+            out.push_str(line.strip_prefix(common).unwrap_or(line));
+        }
+    }
+    out
 }
 
 fn strip_trailing_break(body: &str) -> &str {
@@ -1321,14 +1378,18 @@ fn with_newline(text: &str, newline: &str) -> String {
     out
 }
 
-/// Whether `body` contains a string or char literal that crosses a newline.
+/// 0-based, inclusive line ranges covered by a string or char literal that
+/// crosses a newline: from the line holding the opening delimiter to the line
+/// holding the closing one.
 ///
 /// The scan is deliberately conservative: it understands line and block
 /// comments, escaped strings, Rust raw strings (`r"…"`, `r#"…"#`, `br#"…"#`),
 /// and Java text blocks (`"""…"""`). Anything it cannot finish reading is
-/// reported as a multi-line literal, so the caller takes the safe path.
-fn has_multiline_literal(body: &str, lang: Lang) -> bool {
+/// reported as a multi-line literal reaching the end of `body`, so the caller
+/// takes the safe path.
+fn multiline_literal_lines(body: &str, lang: Lang) -> Vec<(usize, usize)> {
     let bytes = body.as_bytes();
+    let mut spans = Vec::new();
     let mut i = 0;
     while i < bytes.len() {
         match bytes[i] {
@@ -1348,18 +1409,21 @@ fn has_multiline_literal(body: &str, lang: Lang) -> bool {
                 let start = i + 3;
                 let end = find_triple_quote(bytes, start);
                 if body[start..end].contains('\n') {
-                    return true;
+                    spans.push((line_of(body, i), line_of(body, end)));
                 }
                 i = (end + 3).min(bytes.len());
             }
             b'"' => match scan_escaped_string(bytes, i) {
                 Some((end, multiline)) => {
                     if multiline {
-                        return true;
+                        spans.push((line_of(body, i), line_of(body, end.saturating_sub(1))));
                     }
                     i = end;
                 }
-                None => return true,
+                None => {
+                    spans.push((line_of(body, i), line_of(body, bytes.len())));
+                    break;
+                }
             },
             b'\'' => {
                 // A char literal never crosses a line; when this is a Rust
@@ -1369,7 +1433,7 @@ fn has_multiline_literal(body: &str, lang: Lang) -> bool {
             b'r' | b'b' | b'c' if lang == Lang::Rust => match scan_raw_string(bytes, i) {
                 Some((end, multiline)) => {
                     if multiline {
-                        return true;
+                        spans.push((line_of(body, i), line_of(body, end.saturating_sub(1))));
                     }
                     i = end;
                 }
@@ -1378,7 +1442,15 @@ fn has_multiline_literal(body: &str, lang: Lang) -> bool {
             _ => i += 1,
         }
     }
-    false
+    spans
+}
+
+/// The 0-based line holding `byte`.
+fn line_of(text: &str, byte: usize) -> usize {
+    text.as_bytes()[..byte.min(text.len())]
+        .iter()
+        .filter(|&&b| b == b'\n')
+        .count()
 }
 
 fn find_triple_quote(bytes: &[u8], start: usize) -> usize {
