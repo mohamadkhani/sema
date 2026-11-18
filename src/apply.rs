@@ -353,6 +353,16 @@ fn verify_written(
         out.push_str(&render_diff(&plan.display, &plan.source.text, content));
     }
     out.push_str(&report.render());
+    if report
+        .rows
+        .iter()
+        .filter(|row| row.severity.is_error())
+        .any(|row| looks_like_resolution_error(&row.message))
+    {
+        out.push_str(
+            "!hint: some errors look like unresolved imports or a missing classpath, not bad syntax; if check needs the project's dependencies or -cp, edit check in .codec.toml\n",
+        );
+    }
 
     if errors > 0 {
         let failures = restore(written, plans);
@@ -393,6 +403,25 @@ fn verify_written(
     out.push('\n');
     print!("{out}");
     Ok(())
+}
+
+/// Messages that report a name the tool could not resolve rather than
+/// malformed code. They usually mean the `check` command runs without the
+/// project's classpath or dependencies, so the edited code is blamed for an
+/// environment problem.
+fn looks_like_resolution_error(message: &str) -> bool {
+    const PATTERNS: [&str; 7] = [
+        "cannot find symbol",
+        "cannot find module",
+        "cannot find name",
+        "cannot find package",
+        "unresolved import",
+        "failed to resolve",
+        "can't find crate",
+    ];
+    let message = message.to_lowercase();
+    PATTERNS.iter().any(|pattern| message.contains(pattern))
+        || (message.contains("package ") && message.contains(" does not exist"))
 }
 
 fn validate(ops: &[Op]) -> Result<()> {

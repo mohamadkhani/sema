@@ -4252,6 +4252,184 @@ fn init_generated_java_config_runs_check() {
     );
 }
 
+/// An executable stub script, so a build-tool `check` can run hermetically.
+#[cfg(unix)]
+fn write_executable(dir: &TempDir, name: &str, script: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let file = dir.write(name, script);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    file
+}
+
+#[cfg(unix)]
+#[test]
+fn init_gradle_project_checks_with_the_build_tool() {
+    let dir = TempDir::new("init-gradle");
+    write_executable(&dir, "gradlew", "#!/bin/sh\nexit 0\n");
+    dir.write("build.gradle.kts", "plugins {\n    java\n}\n");
+    dir.write("A.java", "class A {}\n");
+    let root = dir.path.to_str().expect("utf-8 path");
+
+    let run = codec(&["init", root]);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.stdout.contains("guess") && run.stdout.contains("edit them in"),
+        "init output must state what is a guess and what to edit: {}",
+        run.stdout
+    );
+    let config = read(&dir.path.join(".codec.toml"));
+    assert!(config.contains("./gradlew compileJava"), "{config}");
+    assert!(!config.contains("javac"), "{config}");
+
+    let check = codec_in(&["check", "A.java"], &dir.path);
+    assert_eq!(check.code, 0, "{}", check.stderr);
+    assert!(check.stdout.is_empty(), "{}", check.stdout);
+}
+
+#[cfg(unix)]
+#[test]
+fn init_maven_project_checks_with_the_build_tool() {
+    let dir = TempDir::new("init-maven");
+    write_executable(&dir, "mvnw", "#!/bin/sh\nexit 0\n");
+    dir.write("pom.xml", "<project></project>\n");
+    dir.write("A.java", "class A {}\n");
+    let root = dir.path.to_str().expect("utf-8 path");
+
+    let run = codec(&["init", root]);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let config = read(&dir.path.join(".codec.toml"));
+    assert!(config.contains("./mvnw -q compile"), "{config}");
+    assert!(!config.contains("javac"), "{config}");
+
+    let check = codec_in(&["check", "A.java"], &dir.path);
+    assert_eq!(check.code, 0, "{}", check.stderr);
+    assert!(check.stdout.is_empty(), "{}", check.stdout);
+}
+
+#[test]
+fn init_without_a_build_tool_flags_the_classpath() {
+    let dir = TempDir::new("init-javac-only");
+    dir.write("A.java", "class A {}\n");
+    let root = dir.path.to_str().expect("utf-8 path");
+
+    let run = codec(&["init", root]);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        run.stdout
+            .contains("no build tool (javac fallback, needs -cp)"),
+        "{}",
+        run.stdout
+    );
+    let config = read(&dir.path.join(".codec.toml"));
+    assert!(config.contains("javac -Xlint"), "{config}");
+    assert!(
+        config.contains("-cp"),
+        "the comment must name -cp: {config}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn init_java_text_block_repository_survives_apply_verify() {
+    let dir = TempDir::new("init-text-block");
+    write_executable(&dir, "gradlew", "#!/bin/sh\nexit 0\n");
+    dir.write("build.gradle.kts", "plugins {\n    java\n}\n");
+    let file = dir.write(
+        "Repo.java",
+        "interface Repo {\n    @Query(\"\"\"\n            select 1\n            \"\"\")\n    int q();\n}\n",
+    );
+    let root = dir.path.to_str().expect("utf-8 path");
+    assert_eq!(codec(&["init", root]).code, 0);
+
+    let body = shown_body(&file, "Repo.q").replace("select 1", "select 2");
+    let yaml = transaction(&[op_yaml(
+        "replace",
+        &file,
+        "Repo.q",
+        &symbol_hash(&file, "Repo.q"),
+        Some(&body),
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-", "--verify", "--no-fmt"], &yaml);
+
+    assert_eq!(
+        run.code, 0,
+        "stdout: {}\nstderr: {}",
+        run.stdout, run.stderr
+    );
+    assert!(run.stdout.contains("!verified"), "{}", run.stdout);
+    assert_eq!(
+        read(&file),
+        "interface Repo {\n    @Query(\"\"\"\n            select 2\n            \"\"\")\n    int q();\n}\n"
+    );
+}
+
+#[test]
+fn init_prefers_the_configured_java_formatter_over_clang_format() {
+    let dir = TempDir::new("init-gjf");
+    dir.write("build.gradle.kts", "// formatted with googleJavaFormat()\n");
+    dir.write("A.java", "class A {}\n");
+    let root = dir.path.to_str().expect("utf-8 path");
+
+    let run = codec(&["init", root]);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let config = read(&dir.path.join(".codec.toml"));
+    let format_line = config
+        .lines()
+        .find(|line| line.starts_with("format = "))
+        .expect("format line");
+    assert!(format_line.contains("google-java-format"), "{format_line}");
+    assert!(!format_line.contains("clang-format"), "{format_line}");
+}
+
+#[test]
+fn init_spotless_project_does_not_get_clang_format() {
+    let dir = TempDir::new("init-spotless");
+    dir.write(
+        "build.gradle.kts",
+        "id(\"com.diffplug.spotless\")\nspotless {\n    java {\n        removeUnusedImports()\n    }\n}\n",
+    );
+    dir.write("A.java", "class A {}\n");
+    let root = dir.path.to_str().expect("utf-8 path");
+
+    let run = codec(&["init", root]);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let config = read(&dir.path.join(".codec.toml"));
+    let format_line = config
+        .lines()
+        .find(|line| line.starts_with("format = "))
+        .expect("format line");
+    assert!(!format_line.contains("clang-format"), "{format_line}");
+    assert!(config.contains("spotless"), "{config}");
+}
+
+#[test]
+fn apply_verify_hints_at_import_resolution_errors() {
+    let dir = TempDir::new("verify-hint");
+    dir.write(
+        ".codec.toml",
+        "[rust]\ncheck = \"printf '%s:1:1: error: package com.example does not exist\\n' {file}\"\n",
+    );
+    let file = verify_target(&dir);
+    let original = read(&file);
+    let hash = symbol_hash(&file, "target");
+    let body = "fn target() -> i32 {\n    2\n}\n";
+    let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
+
+    let run = codec_stdin(&["apply", "-", "--verify"], &yaml);
+
+    assert_eq!(run.code, 7, "stdout: {}", run.stdout);
+    assert!(run.stdout.contains("!hint"), "{}", run.stdout);
+    assert!(run.stdout.contains(".codec.toml"), "{}", run.stdout);
+    assert_eq!(read(&file), original, "the file was not restored");
+}
+
 #[test]
 fn refs_java_states_the_per_language_rule() {
     let run = codec(&[
