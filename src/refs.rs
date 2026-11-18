@@ -961,21 +961,19 @@ pub(crate) fn is_call_position(node: Node, lang: Lang) -> bool {
                     .child_by_field_name("function")
                     .is_some_and(|function| same_range(function, current));
             }
-            (Lang::Rust, "field_expression") => {
+            (Lang::Rust, "field_expression")
                 if !parent
                     .child_by_field_name("field")
-                    .is_some_and(|field| same_range(field, current))
-                {
-                    return false;
-                }
+                    .is_some_and(|field| same_range(field, current)) =>
+            {
+                return false;
             }
-            (Lang::Rust, "scoped_identifier") => {
+            (Lang::Rust, "scoped_identifier")
                 if !parent
                     .child_by_field_name("name")
-                    .is_some_and(|name| same_range(name, current))
-                {
-                    return false;
-                }
+                    .is_some_and(|name| same_range(name, current)) =>
+            {
+                return false;
             }
             (Lang::Java, "method_invocation") => {
                 return parent
@@ -1019,41 +1017,37 @@ fn is_qualified(node: Node, lang: Lang) -> bool {
         match (lang, parent.kind()) {
             // Only the member name is qualified. A call used as the receiver
             // of `.method()` is the value of a field_expression, not a member.
-            (Lang::Rust, "field_expression") => {
+            (Lang::Rust, "field_expression")
                 if parent
                     .child_by_field_name("field")
-                    .is_some_and(|field| same_range(field, current))
-                {
-                    return true;
-                }
+                    .is_some_and(|field| same_range(field, current)) =>
+            {
+                return true;
             }
-            (Lang::Rust, "field_initializer" | "field_pattern") => {
+            (Lang::Rust, "field_initializer" | "field_pattern")
                 if parent
                     .child_by_field_name("field")
                     .or_else(|| parent.child_by_field_name("name"))
-                    .is_some_and(|field| same_range(field, current))
-                {
-                    return true;
-                }
+                    .is_some_and(|field| same_range(field, current)) =>
+            {
+                return true;
             }
             (Lang::Rust, "shorthand_field_initializer") => return true,
             (Lang::Rust, "scoped_identifier" | "scoped_type_identifier")
             | (Lang::Java, "scoped_type_identifier") => return true,
-            (Lang::Java, "method_invocation") => {
+            (Lang::Java, "method_invocation")
                 if parent
                     .child_by_field_name("name")
-                    .is_some_and(|name| same_range(name, current))
-                {
-                    return true;
-                }
+                    .is_some_and(|name| same_range(name, current)) =>
+            {
+                return true;
             }
-            (Lang::Java, "field_access") => {
+            (Lang::Java, "field_access")
                 if parent
                     .child_by_field_name("field")
-                    .is_some_and(|field| same_range(field, current))
-                {
-                    return true;
-                }
+                    .is_some_and(|field| same_range(field, current)) =>
+            {
+                return true;
             }
             (
                 _,
