@@ -4834,8 +4834,17 @@ fn langs_lists_capabilities() {
         .lines()
         .find(|line| line.starts_with("typescript:"))
         .expect("typescript row");
-    assert!(typescript.contains("inspect,find,refs"), "{}", typescript);
-    assert!(!typescript.contains("apply"), "{}", typescript);
+    assert!(
+        typescript.contains("inspect,find,apply,refs"),
+        "{}",
+        typescript
+    );
+    let javascript = run
+        .stdout
+        .lines()
+        .find(|line| line.starts_with("javascript:"))
+        .expect("javascript row");
+    assert!(!javascript.contains("apply"), "{}", javascript);
     let java = run
         .stdout
         .lines()
@@ -4865,25 +4874,25 @@ fn callers_rejects_a_language_without_calls() {
 
 #[test]
 fn apply_rejects_a_language_without_apply() {
-    let dir = TempDir::new("apply-typescript");
-    let file = dir.copy("fixtures/Point.ts");
-    let hash = symbol_hash(&file, "Point.area");
+    let dir = TempDir::new("apply-javascript");
+    let file = dir.copy("fixtures/tool.js");
+    let hash = symbol_hash(&file, "greet");
     let original =
-        std::fs::read_to_string(Path::new(ROOT).join("fixtures/Point.ts")).expect("read fixture");
+        std::fs::read_to_string(Path::new(ROOT).join("fixtures/tool.js")).expect("read fixture");
 
     let ops = [op_yaml(
         "replace",
         &file,
-        "Point.area",
+        "greet",
         &hash,
-        Some("area(): number {\n    return 1;\n  }"),
+        Some("function greet(name) {\n  return `hi ${name}`;\n}"),
         None,
     )];
     let run = codec_stdin(&["apply", "--no-fmt"], &transaction(&ops));
 
     assert_eq!(run.code, 2, "{}", run.stderr);
     assert!(
-        run.stderr.contains("apply is not supported for typescript"),
+        run.stderr.contains("apply is not supported for javascript"),
         "{}",
         run.stderr
     );
@@ -4893,6 +4902,239 @@ fn apply_rejects_a_language_without_apply() {
         run.stderr
     );
     assert_eq!(read(&file), original, "the file must not change");
+}
+
+/// A TypeScript fixture with the shapes the edit path must handle: a decorated
+/// Angular component, `signal()` fields, an interface, and a generic function.
+const TS_COMPONENT: &str = include_str!("fixtures/panel.component.ts");
+
+#[test]
+fn apply_replaces_a_typescript_method_and_keeps_a_template_literal_verbatim() {
+    let dir = TempDir::new("apply-typescript-replace");
+    let file = dir.write("panel.component.ts", TS_COMPONENT);
+    let hash = symbol_hash(&file, "PanelComponent.track");
+    let body = "track(_index: number, row: PanelRow): number {\n    const text = `row ${row.id}\n  stays  exactly here`;\n    return text.length;\n  }";
+    let yaml = transaction(&[op_yaml(
+        "replace",
+        &file,
+        "PanelComponent.track",
+        &hash,
+        Some(body),
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let expected = TS_COMPONENT.replace(
+        "  track(_index: number, row: PanelRow): number {\n    return row.id;\n  }",
+        "  track(_index: number, row: PanelRow): number {\n    const text = `row ${row.id}\n  stays  exactly here`;\n    return text.length;\n  }",
+    );
+    assert_eq!(read(&file), expected);
+}
+
+#[test]
+fn apply_inserts_a_typescript_field_with_two_space_indentation() {
+    let dir = TempDir::new("apply-typescript-insert");
+    let file = dir.write("panel.component.ts", TS_COMPONENT);
+    let hash = symbol_hash(&file, "PanelComponent.rows");
+    let yaml = transaction(&[op_yaml(
+        "insert_after",
+        &file,
+        "PanelComponent.rows",
+        &hash,
+        Some("readonly selected = signal<number | null>(null);\n"),
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let expected = TS_COMPONENT.replace(
+        "  private rows: PanelRow[] = [];\n",
+        "  private rows: PanelRow[] = [];\n  readonly selected = signal<number | null>(null);\n",
+    );
+    assert_eq!(read(&file), expected);
+}
+
+#[test]
+fn apply_formats_typescript_through_the_configured_formatter() {
+    let dir = TempDir::new("apply-typescript-format");
+    dir.write(
+        ".codec.toml",
+        "[typescript]\nformat = \"sed 's/PLACEHOLDER/REPLACED/'\"\n",
+    );
+    let file = dir.write("panel.component.ts", TS_COMPONENT);
+    let hash = symbol_hash(&file, "PanelComponent.track");
+    let body = "track(_index: number, row: PanelRow): number {\n    const PLACEHOLDER = row.id;\n    return PLACEHOLDER;\n  }";
+    let yaml = transaction(&[op_yaml(
+        "replace",
+        &file,
+        "PanelComponent.track",
+        &hash,
+        Some(body),
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let written = read(&file);
+    assert!(!written.contains("PLACEHOLDER"), "{written}");
+    assert!(written.contains("const REPLACED = row.id;"), "{written}");
+    assert!(written.contains("return REPLACED;"), "{written}");
+}
+
+#[test]
+fn apply_deletes_a_typescript_method_without_touching_its_neighbours() {
+    let dir = TempDir::new("apply-typescript-delete");
+    let file = dir.write("panel.component.ts", TS_COMPONENT);
+    let hash = symbol_hash(&file, "PanelComponent.track");
+    let yaml = transaction(&[op_yaml(
+        "delete",
+        &file,
+        "PanelComponent.track",
+        &hash,
+        None,
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let expected = TS_COMPONENT.replace(
+        "\n  track(_index: number, row: PanelRow): number {\n    return row.id;\n  }\n",
+        "\n",
+    );
+    assert_eq!(read(&file), expected);
+}
+
+#[test]
+fn apply_appends_a_jsx_method_to_a_tsx_class() {
+    let dir = TempDir::new("apply-tsx-jsx");
+    let source = "import { Component } from \"@angular/core\";\n\n@Component({ selector: \"app-widget\" })\nexport class WidgetComponent {\n  render(): unknown {\n    return <span className=\"a\">hello</span>;\n  }\n}\n";
+    let file = dir.write("widget.component.tsx", source);
+    let hash = symbol_hash(&file, "WidgetComponent");
+    let body = "renderList(): unknown {\n  return (\n    <ul>\n      <li>one</li>\n      <li>two</li>\n    </ul>\n  );\n}";
+    let yaml = transaction(&[op_yaml(
+        "append_child",
+        &file,
+        "WidgetComponent",
+        &hash,
+        Some(body),
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let expected = source.replace(
+        "    return <span className=\"a\">hello</span>;\n  }\n}\n",
+        "    return <span className=\"a\">hello</span>;\n  }\n  renderList(): unknown {\n    return (\n      <ul>\n        <li>one</li>\n        <li>two</li>\n      </ul>\n    );\n  }\n}\n",
+    );
+    assert_eq!(read(&file), expected);
+}
+
+#[test]
+fn check_parses_tsc_diagnostics() {
+    let dir = TempDir::new("check-tsc");
+    dir.write(
+        ".codec.toml",
+        "[typescript]\ncheck = \"printf '%s(2,5): error TS2322: Type string is not assignable\\n' {file}\"\n",
+    );
+    dir.write("panel.component.ts", TS_COMPONENT);
+    let run = codec_in(&["check", "panel.component.ts"], &dir.path);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert_eq!(
+        run.stdout, "panel.component.ts:2-2 error TS2322 Type string is not assignable\n",
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn apply_verify_rolls_back_on_a_tsc_style_error() {
+    let dir = TempDir::new("verify-tsc");
+    dir.write(
+        ".codec.toml",
+        "[typescript]\ncheck = \"grep -q BAD {file} && printf '%s(2,5): error TS2322: bad type\\n' {file} || true\"\n",
+    );
+    let file = dir.write("panel.component.ts", TS_COMPONENT);
+    let original = read(&file);
+    let hash = symbol_hash(&file, "PanelComponent.track");
+    let body = "track(_index: number, row: PanelRow): number {\n    const BAD = row.id;\n    return BAD;\n  }";
+    let yaml = transaction(&[op_yaml(
+        "replace",
+        &file,
+        "PanelComponent.track",
+        &hash,
+        Some(body),
+        None,
+    )]);
+
+    let run = codec_stdin(&["apply", "-", "--verify", "--no-fmt"], &yaml);
+
+    assert_eq!(
+        run.code, 7,
+        "stdout: {}\nstderr: {}",
+        run.stdout, run.stderr
+    );
+    assert_eq!(read(&file), original, "the file was not restored");
+    assert!(
+        run.stdout.contains(":2-2 error TS2322 bad type"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout
+            .contains("!verify-failed: 1 error(s); rolled back 1 file(s)"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn apply_verify_rolls_back_on_a_real_tsc_error() {
+    let available = Command::new("tsc")
+        .arg("--version")
+        .output()
+        .is_ok_and(|out| out.status.success());
+    if !available {
+        eprintln!("skipping: tsc is unavailable");
+        return;
+    }
+    let dir = TempDir::new("verify-real-tsc");
+    dir.write(
+        "tsconfig.json",
+        "{\"compilerOptions\":{\"strict\":true,\"noEmit\":true,\"target\":\"ES2022\",\"module\":\"ESNext\"},\"include\":[\"math.ts\"]}\n",
+    );
+    dir.write(".codec.toml", "[typescript]\ncheck = \"tsc --noEmit\"\n");
+    let file = dir.write(
+        "math.ts",
+        "const value: number = 1;\n\nexport function target(): number {\n  return value;\n}\n",
+    );
+    let original = read(&file);
+    let hash = symbol_hash(&file, "target");
+    let body = "function target(): number {\n    return \"not a number\";\n  }";
+    let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
+
+    let run = codec_stdin(&["apply", "-", "--verify", "--no-fmt"], &yaml);
+
+    assert_eq!(
+        run.code, 7,
+        "stdout: {}\nstderr: {}",
+        run.stdout, run.stderr
+    );
+    assert_eq!(read(&file), original, "the file was not restored");
+    assert!(run.stdout.contains("error TS2322"), "{}", run.stdout);
+    assert!(run.stdout.contains("math.ts:4-4"), "{}", run.stdout);
+    assert!(
+        run.stdout
+            .contains("!verify-failed: 1 error(s); rolled back 1 file(s)"),
+        "{}",
+        run.stdout
+    );
 }
 
 #[test]

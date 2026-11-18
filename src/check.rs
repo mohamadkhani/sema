@@ -544,6 +544,12 @@ fn parse_output(text: &str) -> Vec<Parsed> {
             continue;
         }
 
+        if let Some(row) = tsc_diagnostic(&line) {
+            out.push(row);
+            last = Some(out.len() - 1);
+            continue;
+        }
+
         if let Some(row) = generic_diagnostic(&line) {
             out.push(row);
             last = Some(out.len() - 1);
@@ -654,6 +660,31 @@ fn generic_diagnostic(line: &str) -> Option<Parsed> {
     })
 }
 
+/// TypeScript's checker prints `path(line,col): severity CODE: message`.
+/// The column is dropped, because codec rows are line ranges.
+fn tsc_diagnostic(line: &str) -> Option<Parsed> {
+    let (path, rest) = line.trim_start().split_once('(')?;
+    let (position, rest) = rest.split_once("): ")?;
+    let (line_number, column) = position.split_once(',')?;
+    let start = line_number.parse().ok()?;
+    let _: usize = column.parse().ok()?;
+    let (token, message) = rest.split_once(':')?;
+    let mut words = token.split_whitespace();
+    let severity = match words.next()? {
+        "error" => Severity::Error,
+        "warning" => Severity::Warning,
+        _ => return None,
+    };
+    Some(Parsed {
+        file: path.to_string(),
+        start,
+        end: start,
+        severity,
+        code: words.next().map(str::to_string),
+        message: message.trim().to_string(),
+    })
+}
+
 /// `path:line:` followed by either `col:` or the severity token.
 fn split_location(line: &str) -> Option<(&str, usize, &str)> {
     let mut search = 0;
@@ -707,9 +738,22 @@ fn bare_severity(line: &str) -> bool {
     matches!(base, "error" | "warning" | "note" | "help" | "failure-note")
 }
 
-/// javac ends a run with a bare count such as `1 error` or `2 warnings`. That
-/// line summarizes the run; it is not part of the last diagnostic's message.
+/// javac ends a run with a bare count such as `1 error` or `2 warnings`, and
+/// tsc with `Found 1 error in path:12`. Those lines summarize the run; they
+/// are not part of the last diagnostic's message.
 fn summary_line(line: &str) -> bool {
+    if let Some(rest) = line.strip_prefix("Found ") {
+        let mut words = rest.split_whitespace();
+        let count = words.next().unwrap_or_default();
+        if count.bytes().all(|byte| byte.is_ascii_digit())
+            && matches!(
+                words.next(),
+                Some("error" | "errors" | "warning" | "warnings")
+            )
+        {
+            return true;
+        }
+    }
     let mut words = line.split_whitespace();
     let Some(count) = words.next() else {
         return false;

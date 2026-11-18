@@ -123,14 +123,15 @@ matching use the same `SupportLang`, so they cannot disagree.
 |---|---|---|
 | java | `java` | inspect, find, apply, refs, calls |
 | rust | `rs` | inspect, find, apply, refs, calls |
-| typescript | `ts`, `mts`, `cts` | inspect, find, refs |
-| tsx | `tsx` | inspect, find, refs |
+| typescript | `ts`, `mts`, `cts` | inspect, find, apply, refs |
+| tsx | `tsx` | inspect, find, apply, refs |
 | javascript | `js`, `mjs`, `cjs` | inspect, find, refs |
 | go | `go` | inspect, find, refs |
 
 `inspect` is outline/tree/show; `calls` is callers/callees. A command whose
-language lacks its capability exits 2 naming it. TypeScript, Tsx, JavaScript,
-and Go are read-only here: `apply` and call graphs are not implemented. Their
+language lacks its capability exits 2 naming it. TypeScript and Tsx support
+`apply`, while JavaScript and Go are read-only: `apply` and call graphs are not
+implemented for them. The four new languages have no `calls` and their
 references are all `guess`. TypeScript and Tsx are separate grammars, so a
 `.ts` scan does not see `.tsx` uses. JSX in `.js` is not a supported path;
 `.jsx` is unmapped, and the bundled JavaScript grammar may parse simple JSX
@@ -168,8 +169,9 @@ previous one's acceptance criteria are met and recorded.
   before, 11,337,744 B after (+45.6%). Build time is a single noisy sample.
 - 202 integration tests pass; `clippy -D warnings` clean.
 
-Deliberately not done: `apply` and call graphs for the four new languages, JSX
-support in `.js`, and grammars outside the ast-grep registry (TOML, Sass, SCSS).
+Deliberately not done: `apply` and call graphs for JavaScript and Go, call
+graphs for TypeScript and Tsx, JSX support in `.js`, and grammars outside the
+ast-grep registry (TOML, Sass, SCSS).
 
 ### M0 — read path (done)
 
@@ -236,8 +238,9 @@ Acceptance, all met:
   turns a concurrent change into exit 5.
 - Multi-file transactions validate everything before the first rename and
   restore already-written files on failure (exit 6).
-- `rustfmt` and `clang-format` run after a successful apply, reading the
-  project's config; `--no-fmt` opts out. A missing formatter exits 2.
+- `rustfmt`, `clang-format`, and `prettier` run after a successful apply,
+  reading the project's config; `--no-fmt` opts out. A missing formatter exits
+  2. TypeScript and Tsx apply (issue #22).
 - Replacing `Command.arg` in clap_builder's `command.rs` (180,725 bytes) costs
   213 bytes of `show` output plus 282 bytes of transaction, 365x smaller than
   the file. On the 566-byte `Foo.java` the same edit costs 412 bytes against
@@ -253,7 +256,8 @@ A Java multi-declarator field must be edited as a whole.
 - `codec check [--parse-only] <path...>` prints rows of
   `path:start-end severity code message`. `--parse-only` walks the tree-sitter
   tree; configured mode runs the language's `check` command and parses cargo
-  JSON or `path:line[:col]: severity: message` output.
+  JSON, `path:line[:col]: severity: message`, or TypeScript's
+  `path(line,col): error TSxxxx: message` output.
 - `codec apply --verify` runs that check after writing, prints the diff and the
   diagnostics together, and restores every file when an error is reported
   (exit 7). Warnings and notes keep the edit.

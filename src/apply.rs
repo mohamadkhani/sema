@@ -43,8 +43,18 @@ use crate::lang::{Capability, Lang, Role};
 use crate::source::{self, Source};
 use crate::tree::Entry;
 
-/// One level of nesting in the two supported languages.
+/// One level of nesting for the four-space styles.
 const CHILD_INDENT: &str = "    ";
+
+/// The nesting step a language's own code uses. TypeScript and JavaScript are
+/// conventionally two spaces, and a formatter-free insert should match the
+/// surrounding file.
+fn child_indent(lang: Lang) -> &'static str {
+    match lang {
+        Lang::TypeScript | Lang::Tsx | Lang::JavaScript => "  ",
+        _ => CHILD_INDENT,
+    }
+}
 
 /// Java formatting style. The body is emitted as one line so the value can be
 /// passed to `clang-format -style=` without shell quoting.
@@ -184,6 +194,7 @@ pub fn run(path: &Path, dry_run: bool, no_fmt: bool, verify: bool) -> Result<()>
                 None => match lang {
                     Lang::Rust => format_rust(path, content)?,
                     Lang::Java => format_java(path, content)?,
+                    Lang::TypeScript | Lang::Tsx => format_typescript(path, content)?,
                     _ => return Err(lang.unsupported(Capability::Apply, "apply")),
                 },
             };
@@ -695,7 +706,7 @@ fn append_child(
     }
 
     let container_indent = line_indent(text, entry.start_byte);
-    let child_indent = format!("{container_indent}{CHILD_INDENT}");
+    let child_indent = format!("{container_indent}{}", child_indent(lang));
     let body = insert_body(body, &child_indent, lang, newline);
 
     // When the closing brace starts its own line, the text before it is only
@@ -1192,6 +1203,60 @@ fn format_java(path: &Path, content: &str) -> Result<String> {
     })
 }
 
+/// Format with the project's prettier. The path is passed through so prettier
+/// infers the parser and finds the nearest config, exactly as it would for the
+/// real file; the content itself arrives on stdin.
+fn format_typescript(path: &Path, content: &str) -> Result<String> {
+    let directory = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut child = match Command::new("prettier")
+        .arg("--stdin-filepath")
+        .arg(path)
+        .current_dir(directory)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            return Err(Failure::usage(format!(
+                "cannot run prettier for {}: not found\ninstall prettier or retry with --no-fmt",
+                path.display()
+            )));
+        }
+        Err(err) => {
+            return Err(Failure::usage(format!(
+                "cannot run prettier for {}: {err}\nretry with --no-fmt",
+                path.display()
+            )));
+        }
+    };
+
+    let writer = spawn_stdin_writer(&mut child, content);
+    let output = child.wait_with_output().map_err(|err| {
+        Failure::usage(format!(
+            "cannot read the prettier output for {}: {err}",
+            path.display()
+        ))
+    })?;
+    finish_stdin_writer(writer).map_err(|err| {
+        Failure::usage(format!("cannot send {} to prettier: {err}", path.display()))
+    })?;
+    if !output.status.success() {
+        return Err(Failure::usage(format!(
+            "prettier failed for {}: {}",
+            path.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    String::from_utf8(output.stdout).map_err(|err| {
+        Failure::usage(format!(
+            "prettier returned text that is not UTF-8 for {}: {err}",
+            path.display()
+        ))
+    })
+}
+
 /// The directory holding a `.clang-format` or `_clang-format` for `start`, if
 /// any. clang-format searches ancestors too, so the child runs from `start`.
 fn find_clang_format_config(start: &Path) -> Option<PathBuf> {
@@ -1219,7 +1284,7 @@ fn string_literals(src: &Source) -> Vec<String> {
 fn collect_literals(node: Node, bytes: &[u8], out: &mut Vec<String>) {
     if matches!(
         node.kind(),
-        "string_literal" | "raw_string_literal" | "char_literal" | "text_block"
+        "string_literal" | "raw_string_literal" | "char_literal" | "text_block" | "template_string"
     ) && let Ok(text) = node.utf8_text(bytes)
     {
         out.push(text.to_string());
@@ -1459,6 +1524,20 @@ fn multiline_literal_lines(body: &str, lang: Lang) -> Vec<(usize, usize)> {
                 // lifetime, resume one byte later.
                 i = scan_char_literal(bytes, i).unwrap_or(i + 1);
             }
+            b'`' if matches!(lang, Lang::TypeScript | Lang::Tsx | Lang::JavaScript) => {
+                match scan_template_string(bytes, i) {
+                    Some((end, multiline)) => {
+                        if multiline {
+                            spans.push((line_of(body, i), line_of(body, end.saturating_sub(1))));
+                        }
+                        i = end;
+                    }
+                    None => {
+                        spans.push((line_of(body, i), line_of(body, bytes.len())));
+                        break;
+                    }
+                }
+            }
             b'r' | b'b' | b'c' if lang == Lang::Rust => match scan_raw_string(bytes, i) {
                 Some((end, multiline)) => {
                     if multiline {
@@ -1550,6 +1629,45 @@ fn scan_raw_string(bytes: &[u8], start: usize) -> Option<(usize, bool)> {
         j += 1;
     }
     // Unterminated: treat the rest as literal text rather than guessing.
+    Some((bytes.len(), true))
+}
+
+/// `i` is at a backtick. Returns the index after the closing backtick and
+/// whether a newline appeared inside. `${...}` interpolation is tracked so a
+/// nested template or an object literal does not end the outer literal early.
+/// An unterminated template reads as the rest of the body, which is the safe
+/// direction.
+fn scan_template_string(bytes: &[u8], start: usize) -> Option<(usize, bool)> {
+    let mut i = start + 1;
+    let mut depth = 0usize;
+    let mut multiline = false;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'\\' => i += 2,
+            b'\n' => {
+                multiline = true;
+                i += 1;
+            }
+            b'`' if depth == 0 => return Some((i + 1, multiline)),
+            b'$' if bytes.get(i + 1) == Some(&b'{') => {
+                depth += 1;
+                i += 2;
+            }
+            b'{' if depth > 0 => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' if depth > 0 => {
+                depth -= 1;
+                i += 1;
+            }
+            b'"' | b'\'' if depth > 0 => match scan_escaped_string(bytes, i) {
+                Some((end, _)) => i = end,
+                None => i += 1,
+            },
+            _ => i += 1,
+        }
+    }
     Some((bytes.len(), true))
 }
 

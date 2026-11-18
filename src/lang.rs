@@ -226,6 +226,14 @@ const READ_CAPABILITIES: Capabilities = Capabilities {
     calls: false,
 };
 
+const EDIT_CAPABILITIES: Capabilities = Capabilities {
+    inspect: true,
+    find: true,
+    apply: true,
+    refs: true,
+    calls: false,
+};
+
 const JAVA_REFS: RefProfile = RefProfile {
     type_kinds: &["type_identifier", "identifier"],
     function_kinds: &["identifier", "field_identifier"],
@@ -292,7 +300,7 @@ const SPECS: [LangSpec; 6] = [
         extensions: &["ts", "mts", "cts"],
         decls: TYPESCRIPT_DECLS,
         display: DisplayStyle::TypeScript,
-        capabilities: READ_CAPABILITIES,
+        capabilities: EDIT_CAPABILITIES,
         refs: TYPESCRIPT_REFS,
         valid_shapes: &[
             "public class $C { $$$B }",
@@ -306,7 +314,7 @@ const SPECS: [LangSpec; 6] = [
         extensions: &["tsx"],
         decls: TYPESCRIPT_DECLS,
         display: DisplayStyle::TypeScript,
-        capabilities: READ_CAPABILITIES,
+        capabilities: EDIT_CAPABILITIES,
         refs: TYPESCRIPT_REFS,
         valid_shapes: &[
             "public class $C { $$$B }",

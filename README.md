@@ -66,8 +66,8 @@ whenever `NO_COLOR` is set. Agent output never carries ANSI codes.
 $ codec langs
 java:java inspect,find,apply,refs,calls
 rust:rs inspect,find,apply,refs,calls
-typescript:ts,mts,cts inspect,find,refs
-tsx:tsx inspect,find,refs
+typescript:ts,mts,cts inspect,find,apply,refs
+tsx:tsx inspect,find,apply,refs
 javascript:js,mjs,cjs inspect,find,refs
 go:go inspect,find,refs
 ```
@@ -76,8 +76,8 @@ go:go inspect,find,refs
 |---|---|---|
 | java | `java` | inspect, find, apply, refs, calls |
 | rust | `rs` | inspect, find, apply, refs, calls |
-| typescript | `ts`, `mts`, `cts` | inspect, find, refs |
-| tsx | `tsx` | inspect, find, refs |
+| typescript | `ts`, `mts`, `cts` | inspect, find, apply, refs |
+| tsx | `tsx` | inspect, find, apply, refs |
 | javascript | `js`, `mjs`, `cjs` | inspect, find, refs |
 | go | `go` | inspect, find, refs |
 
@@ -85,9 +85,10 @@ go:go inspect,find,refs
 `callees`. A command whose language lacks its capability exits 2 naming it, for
 example `callers is not supported for go (missing capability: calls)`.
 
-TypeScript, Tsx, JavaScript, and Go are read-only in this slice: `apply` and the
-call graph are not implemented for them yet. `find`, `outline`, `tree`, `show`,
-and `refs` work.
+Java, Rust, TypeScript, and Tsx support the full read, edit, and verify path.
+JavaScript and Go are read-only in this slice: the call graph and `apply` are
+not implemented for them, and JavaScript has no formatter or multiline-literal
+handling. `find`, `outline`, `tree`, `show`, and `refs` work for all six.
 
 JSX in a `.js` file is not a supported path. `.jsx` is not a mapped extension,
 and codec does no JSX-specific handling in JavaScript. The bundled JavaScript
@@ -367,10 +368,10 @@ files already written and exits 6.
 
 `--dry-run` prints a unified diff and writes nothing. Formatting runs by
 default: a `format` command from `.codec.toml` if one is configured, otherwise
-`rustfmt` for Rust with the nearest `rustfmt.toml`, or `clang-format` for Java
-with the nearest `.clang-format` or a built-in 4-space style. A missing
-formatter is a usage error (exit 2); `--no-fmt` skips formatting and its
-requirements.
+`rustfmt` for Rust with the nearest `rustfmt.toml`, `clang-format` for Java
+with the nearest `.clang-format` or a built-in 4-space style, or `prettier`
+for TypeScript and Tsx with the nearest prettier config. A missing formatter
+is a usage error (exit 2); `--no-fmt` skips formatting and its requirements.
 
 `--verify` runs the configured check after writing, prints the diff and the
 diagnostics, and rolls every file back if any diagnostic is an error (exit 7).
@@ -385,9 +386,11 @@ one declarator at a time (exit 2); edit the declaration as a whole. Higher-level
 ops such as `add_method` do not exist yet; when added they expand to these six.
 No op resolves names across files.
 
-`apply` is available for Java and Rust. TypeScript, Tsx, JavaScript, and Go
-exit 2 with `missing capability: apply`; their formatter and multiline-literal
-handling is not implemented. `codec langs` reports this.
+`apply` is available for Java, Rust, TypeScript, and Tsx. JavaScript and Go
+exit 2 with `missing capability: apply`; JavaScript has no formatter or
+multiline-literal handling. `codec langs` reports this. A TypeScript template
+literal and a Java text block keep their own lines byte for byte when a body is
+inserted, and a JSX block keeps its relative indentation.
 
 ### check
 
@@ -414,11 +417,13 @@ Configured diagnostics are printed relative to the `.codec.toml` directory.
 
 `--parse-only` supports all six languages. Configured checking works for any
 language with a `[<name>]` section in `.codec.toml`; `codec init` writes
-starters for the languages it detects.
+starters for the languages it detects. Cargo JSON, `path:line[:col]:` rows,
+and TypeScript's `path(line,col): error TSxxxx:` rows are parsed.
 
 `apply --verify` calls the same check after writing, so the diff and the
 diagnostics arrive together and a failed verification restores the original
-files. Verification is available where apply is: Java and Rust today.
+files. Verification is available where apply is: Java, Rust, TypeScript, and
+Tsx today.
 
 ## Configuration
 
