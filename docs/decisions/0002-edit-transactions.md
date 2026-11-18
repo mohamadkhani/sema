@@ -63,10 +63,18 @@ rather than replaced.
 Bodies may be written at any indentation. The common indentation is stripped
 and replaced with the target's indentation. A body copied from `show` starts at
 the declaration token with its later lines still indented; that case is
-recognised by the indentation of its last line and stripped correctly. A body
-containing a string or text block that crosses a line is inserted verbatim,
-because a line-based rewrite cannot tell which lines are inside a literal; the
-formatter then normalises the code around it. CRLF files keep their endings.
+recognised by the indentation of its last line and stripped correctly.
+
+A body containing a string or text block that crosses a line keeps the
+literal's own lines verbatim: the lines after the one holding the opening
+delimiter, through the one holding the closing delimiter, are copied unchanged,
+because re-indenting them would change the literal's value. The verbatim rule
+does not extend to the declaration's first line, nor to the line holding the
+opening delimiter: their leading whitespace is code, so they are re-indented
+like the rest of the body. A body copied from `show` re-applies with an empty
+diff even for a text-block declaration, and a body written at column 0 lands at
+the target's indentation. The formatter then normalises the code around the
+literal. CRLF files keep their endings.
 
 ## Formatters
 

@@ -316,10 +316,16 @@ name exit 5 and write nothing.
 | `insert_child` | add a member before a named sibling | `body`, `before` |
 
 `body` is raw code. Write it at any indentation: `apply` re-indents it to the
-target. A body containing a multi-line string or text block is inserted
-verbatim, then the formatter normalises the code around it without changing the
-literal. `before` names a direct child of the container by handle suffix; add a
-line hint when the sibling is overloaded.
+target. A body containing a multi-line string or text block is re-indented the
+same way, with one exception: the literal's own lines are copied verbatim — the
+lines after the one holding the opening delimiter, through the one holding the
+closing delimiter, keep their exact bytes, because re-indenting them would
+change the literal's value. The declaration's first line is never verbatim; it
+always lands at the target's indentation. A body copied from `show` therefore
+re-applies with an empty diff, and a body written at column 0 lands at the
+target. The formatter then normalises the code around the literal without
+changing it. `before` names a direct child of the container by handle suffix;
+add a line hint when the sibling is overloaded.
 
 The transaction is all-or-nothing. Every op is resolved against the original
 bytes and validated in memory; files are re-parsed after editing and after
