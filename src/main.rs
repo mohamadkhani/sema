@@ -128,6 +128,9 @@ enum Cmd {
         /// Directory or file to search.
         #[arg(long, default_value = ".", value_name = "PATH")]
         root: PathBuf,
+        /// Keep only call sites whose receiver is spelled as NAME.
+        #[arg(long, value_name = "NAME")]
+        receiver: Option<String>,
     },
 
     /// List calls made inside a declaration, following same-file callees up to --depth hops.
@@ -216,7 +219,8 @@ fn main() -> ExitCode {
             target,
             depth,
             root,
-        } => call::run_callers(&target, depth, &root),
+            receiver,
+        } => call::run_callers(&target, depth, &root, receiver.as_deref()),
         Cmd::Callees {
             target,
             depth,

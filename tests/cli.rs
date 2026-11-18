@@ -3464,6 +3464,142 @@ fn callers_cycle_terminates() {
     assert_eq!(unique.len(), rows.len(), "{}", run.stdout);
 }
 
+/// A Java file where a target named `of` shares its name with JDK factories
+/// and with a method on another type: the receiver-blind call graph answers
+/// for all of them, so rows must stay separable (issue #20).
+const RECEIVER_FIXTURE: &str = "\
+class PostingPlan {
+    static PostingPlan of(String s) { return null; }
+    static void self() {
+        of(\"x\");
+        PostingPlan.of(\"x\");
+    }
+}
+class Other {
+    static Other of(String s) { return null; }
+}
+class App {
+    static void run() {
+        PostingPlan.of(\"a\");
+        PostingPlan.of(\"b\");
+        Other.of(\"c\");
+        List.of(1);
+        Map.of();
+        Optional.of(1);
+    }
+}
+";
+
+#[test]
+fn callers_rows_carry_the_receiver_and_are_separable() {
+    let dir = TempDir::new("callers-receiver");
+    let file = dir.write("Repo.java", RECEIVER_FIXTURE);
+
+    let run = graph_run(
+        "callers",
+        &refs_target(&file, "PostingPlan.of"),
+        &dir.path,
+        None,
+    );
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows = graph_rows(&run.stdout);
+    assert_eq!(rows.len(), 8, "{}", run.stdout);
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.contains(" on PostingPlan"))
+            .count(),
+        3,
+        "{}",
+        run.stdout
+    );
+    for receiver in ["Other", "List", "Map", "Optional"] {
+        assert!(
+            rows.iter()
+                .any(|row| row.contains(&format!(" on {receiver}"))),
+            "missing receiver {receiver}:\n{}",
+            run.stdout
+        );
+    }
+    assert_eq!(
+        rows.iter().filter(|row| !row.contains(" on ")).count(),
+        1,
+        "the unqualified call must stay distinguishable:\n{}",
+        run.stdout
+    );
+    assert!(run.stdout.contains("receivers:"), "{}", run.stdout);
+    assert!(run.stdout.contains("PostingPlan 3"), "{}", run.stdout);
+}
+
+#[test]
+fn callers_receiver_filter_reproduces_a_receiver_exact_query() {
+    let dir = TempDir::new("callers-receiver-filter");
+    let file = dir.write("Repo.java", RECEIVER_FIXTURE);
+
+    let run = codec(&[
+        "callers",
+        &refs_target(&file, "PostingPlan.of"),
+        "--root",
+        dir.path.to_str().expect("utf-8 temp path"),
+        "--receiver",
+        "PostingPlan",
+    ]);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows = graph_rows(&run.stdout);
+    assert_eq!(rows.len(), 3, "{}", run.stdout);
+    assert!(
+        rows.iter().all(|row| row.contains(" on PostingPlan")),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout.contains("5 dropped by --receiver PostingPlan"),
+        "{}",
+        run.stdout
+    );
+
+    // The receiver-exact structural query agrees with the filter.
+    let found = codec(&[
+        "find",
+        "PostingPlan.of($$$A)",
+        "--in",
+        dir.path.to_str().expect("utf-8 temp path"),
+        "--lang",
+        "java",
+    ]);
+    assert_eq!(found.code, 0, "{}", found.stderr);
+    assert_eq!(
+        found
+            .stdout
+            .lines()
+            .filter(|line| line.contains("::"))
+            .count(),
+        rows.len(),
+        "find and --receiver disagree:\nfind:\n{}\ncallers:\n{}",
+        found.stdout,
+        run.stdout
+    );
+}
+
+#[test]
+fn callers_rejects_an_empty_receiver() {
+    let dir = TempDir::new("callers-empty-receiver");
+    let file = dir.write("Repo.java", RECEIVER_FIXTURE);
+
+    let run = codec(&[
+        "callers",
+        &refs_target(&file, "PostingPlan.of"),
+        "--root",
+        dir.path.to_str().expect("utf-8 temp path"),
+        "--receiver",
+        "",
+    ]);
+
+    assert_eq!(run.code, 2, "{}", run.stderr);
+    assert!(run.stderr.contains("--receiver"), "{}", run.stderr);
+}
+
 #[test]
 fn callees_lists_calls_inside_the_target() {
     let dir = TempDir::new("callees-direct");

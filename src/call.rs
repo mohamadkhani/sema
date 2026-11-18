@@ -18,9 +18,12 @@ use crate::tree::Entry;
 
 const SYNTAX_ONLY: &str = "!syntax-only: call edges are approximate; overloads, trait dispatch, function pointers, and macros can break them";
 
-/// `codec callers <target> [--depth N] [--root PATH]`.
-pub fn run_callers(target: &str, depth: usize, root: &Path) -> Result<()> {
+/// `codec callers <target> [--depth N] [--root PATH] [--receiver NAME]`.
+pub fn run_callers(target: &str, depth: usize, root: &Path, receiver: Option<&str>) -> Result<()> {
     check_depth(depth)?;
+    if receiver.is_some_and(|name| name.trim().is_empty()) {
+        return Err(Failure::usage("--receiver must not be empty"));
+    }
     let start = refs::resolve(target)?;
     let lang = start.src.lang;
     require_calls(lang, "callers")?;
@@ -72,20 +75,64 @@ pub fn run_callers(target: &str, depth: usize, root: &Path) -> Result<()> {
             .then_with(|| a.reference.start.cmp(&b.reference.start))
     });
 
+    // The graph matches callee names, so a `--receiver` filter is what makes a
+    // name like `of` answerable; it reports how much it dropped.
+    let total = rows.len();
+    if let Some(name) = receiver {
+        rows.retain(|row| row.reference.receiver.as_deref() == Some(name));
+    }
+    let dropped = total - rows.len();
+
     let (exact, guess) = count_labels(rows.iter().map(|row| row.reference.label));
     let mut out = String::new();
     for row in &rows {
         out.push_str(&"  ".repeat(row.hop));
         out.push_str(&row.reference.render());
+        if let Some(receiver) = &row.reference.receiver {
+            out.push_str(" on ");
+            out.push_str(receiver);
+        }
         out.push('\n');
     }
-    out.push_str(&format!("!callers: {exact} exact, {guess} guess\n"));
+    let mut summary = format!("!callers: {exact} exact, {guess} guess");
+    match receiver {
+        Some(name) => summary.push_str(&format!("; {dropped} dropped by --receiver {name}")),
+        None => {
+            let grouped = group_receivers(&rows);
+            if !grouped.is_empty() {
+                summary.push_str(&format!("; receivers: {grouped}"));
+            }
+        }
+    }
+    out.push_str(&summary);
+    out.push('\n');
     out.push_str(SYNTAX_ONLY);
     out.push('\n');
     refs::scan_markers(&mut out, &stats, lang, root);
 
     print!("{out}");
     Ok(())
+}
+
+/// `List 39, Map 10, - 2` in descending count order for the summary line.
+/// Empty when no call site spells a receiver; `-` counts unqualified calls.
+fn group_receivers(rows: &[Row]) -> String {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for row in rows {
+        *counts
+            .entry(row.reference.receiver.as_deref().unwrap_or("-"))
+            .or_default() += 1;
+    }
+    if counts.keys().all(|name| *name == "-") {
+        return String::new();
+    }
+    let mut grouped: Vec<(&str, usize)> = counts.into_iter().collect();
+    grouped.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
+    grouped
+        .iter()
+        .map(|(name, count)| format!("{name} {count}"))
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// `codec callees <target> [--depth N] [--root PATH]`.

@@ -50,7 +50,7 @@ use crate::handle;
 use crate::lang::Lang;
 use crate::project::collect_paths;
 use crate::source::Source;
-use crate::tree::Entry;
+use crate::tree::{Entry, squash};
 
 /// The confidence carried by one row.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -88,6 +88,9 @@ pub struct Ref {
     /// The identifier text at `start..end`. `callees` names the callee from it
     /// without re-reading the file.
     pub name: String,
+    /// The receiver spelled at a call site: `List` in `List.of(x)`, `a.b` in
+    /// `a.b.of(x)`. `None` for an unqualified call or a constructor.
+    pub receiver: Option<String>,
 }
 
 impl Ref {
@@ -341,6 +344,7 @@ pub fn find_refs(target: &Resolved, root: &Path) -> Result<(Vec<Ref>, Stats)> {
                 call: occurrence.call,
                 uncertain,
                 name: name.to_string(),
+                receiver: occurrence.receiver,
             });
         }
     }
@@ -393,6 +397,7 @@ pub(crate) fn call_sites(src: &Source, entry: &Entry) -> Vec<Ref> {
             call: true,
             uncertain: is_qualified(node, src.lang) || is_inside_macro(node, src.lang),
             name: name.to_string(),
+            receiver: call_receiver(node, src.bytes(), src.lang),
         });
     });
 
@@ -836,6 +841,7 @@ struct Occurrence {
     line: usize,
     call: bool,
     uncertain: bool,
+    receiver: Option<String>,
 }
 
 fn occurrences(src: &Source, name: &str, allowed: &[&str], type_like: bool) -> Vec<Occurrence> {
@@ -872,14 +878,16 @@ fn visit_occurrences(
         && node_text(node, src) == Some(name)
         && !is_declaration_name(node, lang)
     {
+        let call = is_call_position(node, lang);
         out.push(Occurrence {
             start: node.start_byte(),
             end: node.end_byte(),
             line: node.start_position().row + 1,
-            call: is_call_position(node, lang),
+            call,
             uncertain: is_qualified(node, lang)
                 || is_inside_macro(node, lang)
                 || (type_like && node.kind() == "identifier"),
+            receiver: call.then(|| call_receiver(node, src, lang)).flatten(),
         });
     }
 
@@ -985,6 +993,21 @@ pub(crate) fn is_call_position(node: Node, lang: Lang) -> bool {
         }
         current = parent;
     }
+}
+
+/// The receiver spelled at a call site: `List` in `List.of(x)`, `a.b` in
+/// `a.b.of(x)`. `None` for an unqualified call (`of(x)`) or a constructor
+/// (`new Foo()`), where no receiver token exists. The text is squashed to one
+/// line so a row stays readable.
+pub(crate) fn call_receiver(node: Node, src: &[u8], lang: Lang) -> Option<String> {
+    let parent = node.parent()?;
+    let receiver = match (lang, parent.kind()) {
+        (Lang::Java, "method_invocation") => parent.child_by_field_name("object")?,
+        (Lang::Rust, "field_expression") => parent.child_by_field_name("value")?,
+        (Lang::Rust, "scoped_identifier") => parent.child_by_field_name("path")?,
+        _ => return None,
+    };
+    node_text(receiver, src).map(squash)
 }
 
 /// True when the name is part of a qualified path (`module::name`,
