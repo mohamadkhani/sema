@@ -23,19 +23,26 @@ cargo build --release
 ## Development
 
 The repo ships a `justfile`. `just dev-install` compiles the working tree and
-puts it on `PATH` as `codec`, replacing any previous install.
+puts it on `PATH` as `codec`, replacing any previous install. It also installs
+the agent skill under `skills/codec/` for OpenCode, Kilo Code, and Claude Code.
 
 The roadmap, invariants, and interface contract live in
 [docs/PLAN.md](docs/PLAN.md). Read that before changing behavior.
 
 ```sh
-just dev-install   # install to ~/.cargo/bin/codec
+just dev-install   # install to ~/.cargo/bin/codec and link the agent skill
 just               # list recipes
 just test          # cargo test
 just lint          # cargo fmt --check + cargo clippy -D warnings
 just outline fixtures/Foo.java
 just show fixtures/Foo.java::Foo.total
 ```
+
+The skill teaches an agent when to prefer codec over reading whole files, how
+to build a hash-pinned transaction, and which limits to state (guess labels,
+read-only languages, unsupported templates). `just install-skill` installs only
+the skill; `scripts/install-skill.sh --dry-run` shows the three links without
+writing them. Existing skill directories are backed up before replacement.
 
 ## Commands
 
