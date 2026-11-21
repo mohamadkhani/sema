@@ -10,9 +10,11 @@
 //! unparsable config disables the whole step, which leaves the run at the
 //! pre-#23 behaviour: every row is `guess`.
 
-use std::collections::BTreeSet;
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use serde_json::Value;
 use tree_sitter::Node;
@@ -60,25 +62,25 @@ pub struct Import {
     pub source: String,
 }
 
-/// The target file's exports plus the config used to resolve specifiers into
-/// it. `None` when there is no usable tsconfig or the target exports nothing.
+/// The target file's exports plus a cache of tsconfigs, one per importing
+/// directory. Each importer resolves under its own nearest config: a project
+/// can alias the same specifier to a different file in another directory.
 pub struct ModuleGraph {
-    config: TsConfig,
     target: PathBuf,
     exports: Exports,
+    configs: RefCell<HashMap<PathBuf, Option<Rc<TsConfig>>>>,
 }
 
 impl ModuleGraph {
     pub fn new(target: &Source, entry: &Entry) -> Option<Self> {
-        let config = TsConfig::nearest(&target.path)?;
         let exports = exports_of(target, entry);
         if exports.is_empty() {
             return None;
         }
         Some(Self {
-            config,
             target: target.path.clone(),
             exports,
+            configs: RefCell::new(HashMap::new()),
         })
     }
 
@@ -93,9 +95,20 @@ impl ModuleGraph {
         if import.imported == "*" || !self.exports.matches(&import.imported) {
             return false;
         }
-        self.config
-            .resolve(importer, &import.source)
+        self.config(importer)
+            .and_then(|config| config.resolve(importer, &import.source))
             .is_some_and(|resolved| same_file(&resolved, &self.target))
+    }
+
+    fn config(&self, importer: &Path) -> Option<Rc<TsConfig>> {
+        let directory = importer.parent()?;
+        let key = fs::canonicalize(directory).unwrap_or_else(|_| directory.to_path_buf());
+        if let Some(cached) = self.configs.borrow().get(&key) {
+            return cached.clone();
+        }
+        let config = TsConfig::nearest(&key).map(Rc::new);
+        self.configs.borrow_mut().insert(key, config.clone());
+        config
     }
 }
 
@@ -181,6 +194,16 @@ pub fn import_bindings(src: &Source) -> Vec<Import> {
     out
 }
 
+/// The grammar spells `export default` as an anonymous `default` child. Check
+/// the child kind instead of matching source text, so comments and formatting
+/// cannot change the answer.
+fn is_default_export(statement: Node) -> bool {
+    let mut cursor = statement.walk();
+    statement
+        .children(&mut cursor)
+        .any(|child| child.kind() == "default")
+}
+
 /// The exported names of `entry`'s declaration. A member (`Entry.sym` with a
 /// dot) is never importable, so it exports nothing.
 fn exports_of(src: &Source, entry: &Entry) -> Exports {
@@ -202,8 +225,7 @@ fn exports_of(src: &Source, entry: &Entry) -> Exports {
         if statement.child_by_field_name("source").is_some() {
             continue;
         }
-        let text = node_text(statement, bytes).unwrap_or("");
-        if text.trim_start().starts_with("export default") {
+        if is_default_export(statement) {
             let from_declaration = statement
                 .child_by_field_name("declaration")
                 .is_some_and(|declaration| contains(declaration, entry));
@@ -331,25 +353,32 @@ impl TsConfig {
             .map(|base| directory.join(base))
             .or_else(|| parent.as_ref().and_then(|parent| parent.base_url.clone()));
 
-        let mut paths = parent.map(|parent| parent.paths).unwrap_or_default();
-        if let Some(map) = options
+        // compilerOptions.paths is an object, not a merge: a child that
+        // declares it replaces every inherited mapping. A child without it
+        // inherits the parent's maps, already resolved against the parent's
+        // baseUrl.
+        let paths = match options
             .and_then(|options| options.get("paths"))
             .and_then(Value::as_object)
         {
-            let root = base_url.as_deref().unwrap_or(&directory);
-            for (pattern, targets) in map {
-                let Some(targets) = targets.as_array() else {
-                    continue;
-                };
-                let resolved: Vec<PathBuf> = targets
-                    .iter()
-                    .filter_map(Value::as_str)
-                    .map(|target| root.join(target))
-                    .collect();
-                paths.retain(|(existing, _)| existing != pattern);
-                paths.push((pattern.clone(), resolved));
+            Some(map) => {
+                let root = base_url.as_deref().unwrap_or(&directory);
+                let mut paths = Vec::new();
+                for (pattern, targets) in map {
+                    let Some(targets) = targets.as_array() else {
+                        continue;
+                    };
+                    let resolved: Vec<PathBuf> = targets
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(|target| root.join(target))
+                        .collect();
+                    paths.push((pattern.clone(), resolved));
+                }
+                paths
             }
-        }
+            None => parent.map(|parent| parent.paths).unwrap_or_default(),
+        };
 
         Some(Self { base_url, paths })
     }
@@ -362,16 +391,18 @@ impl TsConfig {
             return None;
         }
 
-        for (pattern, targets) in self.matching_paths(specifier) {
-            let Some(capture) = path_match(pattern, specifier) else {
-                continue;
-            };
+        // TypeScript chooses exactly one paths pattern. If that pattern's
+        // targets do not resolve, it does not fall back to a less specific
+        // pattern: a miss is a miss, which keeps the label conservative.
+        if let Some((pattern, targets)) = self.best_path(specifier) {
+            let capture = path_match(pattern, specifier).expect("the pattern matched");
             for target in targets {
                 let candidate = substitute(target, &capture);
                 if let Some(found) = resolve_file(&candidate) {
                     return Some(found);
                 }
             }
+            return None;
         }
 
         self.base_url
@@ -379,15 +410,38 @@ impl TsConfig {
             .and_then(|base_url| resolve_file(&base_url.join(specifier)))
     }
 
-    fn matching_paths<'a>(&'a self, specifier: &str) -> Vec<&'a (String, Vec<PathBuf>)> {
-        let mut matched: Vec<&(String, Vec<PathBuf>)> = self
+    fn best_path(&self, specifier: &str) -> Option<&(String, Vec<PathBuf>)> {
+        // An exact key wins outright, even over a wildcard with the same
+        // prefix.
+        if let Some(exact) = self
             .paths
             .iter()
-            .filter(|(pattern, _)| path_match(pattern, specifier).is_some())
-            .collect();
-        // TypeScript picks the pattern with the longest literal prefix.
-        matched.sort_by_key(|(pattern, _)| std::cmp::Reverse(prefix_len(pattern)));
-        matched
+            .find(|(pattern, _)| !pattern.contains('*') && pattern == specifier)
+        {
+            return Some(exact);
+        }
+        let mut best: Option<&(String, Vec<PathBuf>)> = None;
+        for entry in &self.paths {
+            let (pattern, _) = entry;
+            let Some((prefix, _)) = pattern.split_once('*') else {
+                continue;
+            };
+            if path_match(pattern, specifier).is_none() {
+                continue;
+            }
+            // Longest literal prefix first, then the longest key.
+            let key = (prefix.len(), pattern.len());
+            let replace = best.is_none_or(|(current, _)| {
+                let current_prefix = current
+                    .split_once('*')
+                    .map_or(current.len(), |(prefix, _)| prefix.len());
+                key > (current_prefix, current.len())
+            });
+            if replace {
+                best = Some(entry);
+            }
+        }
+        best
     }
 }
 
@@ -414,10 +468,6 @@ fn extend_path(specifier: &str, directory: &Path) -> Option<PathBuf> {
     }
     let nested = base.join("tsconfig.json");
     nested.is_file().then_some(nested)
-}
-
-fn prefix_len(pattern: &str) -> usize {
-    pattern.find('*').unwrap_or(pattern.len())
 }
 
 fn path_match(pattern: &str, specifier: &str) -> Option<String> {

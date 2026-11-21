@@ -3,6 +3,10 @@
 Date: 2026-11-17. As of `codec@2982ca7` (feature `36aa992`).
 Source: issue #4, milestone M4 in [PLAN.md](../PLAN.md).
 
+Later decision: [0009](0009-typescript-module-labels.md) supersedes the
+cross-file sentence on this page for TypeScript and Tsx. The same-file rule
+here remains the rule for Java and Rust.
+
 ## Context
 
 M4 had to answer "where is this used?" without a type resolver. The plan

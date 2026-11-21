@@ -64,7 +64,9 @@ cross-file site are `guess`. For TypeScript and Tsx, `exact` requires a static
 import that resolves through the nearest `tsconfig.json` (`baseUrl` and
 `paths`) to the target file and one of its exported names. Barrel and wildcard
 re-exports, dynamic imports, and aliases outside tsconfig stay `guess`. The
-same-file rule is recorded in
+TypeScript rule is in
+[`decisions/0009-typescript-module-labels.md`](decisions/0009-typescript-module-labels.md);
+the same-file rule for Java and Rust is in
 [`decisions/0005-reference-labels.md`](decisions/0005-reference-labels.md).
 
 Checks and formatters come from `.codec.toml`, discovered upward from the
@@ -135,9 +137,11 @@ matching use the same `SupportLang`, so they cannot disagree.
 `inspect` is outline/tree/show; `calls` is callers/callees. A command whose
 language lacks its capability exits 2 naming it. TypeScript and Tsx support
 `apply`, while JavaScript and Go are read-only: `apply` and call graphs are not
-implemented for them. The four new languages have no `calls` and their
-references are all `guess`. TypeScript and Tsx are separate grammars, so a
-`.ts` scan does not see `.tsx` uses. JSX in `.js` is not a supported path;
+implemented for them. The four new languages have no `calls`. TypeScript and
+Tsx resolve a static import through each importer's nearest `tsconfig.json` for
+`exact` labels; JavaScript and Go references remain all `guess`. TypeScript and
+Tsx are separate grammars, so a `.ts` scan does not see `.tsx` uses. JSX in
+`.js` is not a supported path;
 `.jsx` is unmapped, and the bundled JavaScript grammar may parse simple JSX
 without errors, so do not rely on `!errors` alone.
 
@@ -171,7 +175,7 @@ previous one's acceptance criteria are met and recorded.
   are addressed as `Type.Method`.
 - One clean release build: 38.691 s before, 31.450 s after; binary 7,785,648 B
   before, 11,337,744 B after (+45.6%). Build time is a single noisy sample.
-- 202 integration tests pass; `clippy -D warnings` clean.
+- 235 integration tests pass; `clippy -D warnings` clean.
 
 Deliberately not done: `apply` and call graphs for JavaScript and Go, call
 graphs for TypeScript and Tsx, JSX support in `.js`, and grammars outside the
@@ -319,7 +323,8 @@ Acceptance, all met:
 - Follow-up (#10): invalid patterns name the construct and show valid shapes;
   a zero-match declaration pattern hints that modifiers are part of the
   pattern.
-- 173 integration tests pass; `clippy -D warnings` clean.
+- 173 integration tests passed at the time; the suite is 235 now.
+  `clippy -D warnings` clean.
 
 Explicit non-goal, still open: no cross-file type resolution beyond local
 TypeScript module imports. The call graph is syntax-only and says so in every
@@ -372,6 +377,12 @@ Decided on 2026-11-18: language support is a data registry over ast-grep's
 unavailable until their formatter, literal, and call-position profiles exist.
 See [`decisions/0007-language-registry.md`](decisions/0007-language-registry.md).
 
+Decided on 2026-11-22: TypeScript and Tsx `exact` labels come from static
+imports resolved through each importer's nearest tsconfig, with TypeScript
+`paths` precedence and block/function shadowing. This supersedes 0005 for those
+two languages only. See
+[`decisions/0009-typescript-module-labels.md`](decisions/0009-typescript-module-labels.md).
+
 Decided on 2026-11-17: no cross-file index. A literal prefilter plus parsing
 only the files containing the name answers a 57-file reference query in 0.20 s
 (22 files parsed, 633 rows), so an index would be unearned. Reference labels
@@ -383,7 +394,7 @@ revisit the index only if a measured query is too slow.
 
 ```sh
 just lint    # cargo fmt --check + clippy -D warnings
-just test    # 202 integration tests
+just test    # 235 integration tests
 just dev-install
 ```
 

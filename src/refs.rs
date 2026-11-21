@@ -310,11 +310,30 @@ pub fn find_refs(target: &Resolved, root: &Path) -> Result<(Vec<Ref>, Stats)> {
             stats.skipped_files.insert(path.clone());
             continue;
         };
-        if !text.contains(name) {
-            continue;
-        }
 
-        let src = Source::parse(path, text)?;
+        let src = if text.contains(name) {
+            Source::parse(path, text)?
+        } else {
+            // A renamed import or a renamed export can use the target without
+            // spelling its declaration name. Parse files with an import and
+            // keep only those whose import resolves to the target.
+            let Some(module) = &module else {
+                continue;
+            };
+            if !text.contains("import") {
+                continue;
+            }
+            let candidate = Source::parse(path, text)?;
+            let imported = modules::import_bindings(&candidate).iter().any(|import| {
+                import.imported != "*"
+                    && module.exports(&import.imported)
+                    && module.resolves(path, import)
+            });
+            if !imported {
+                continue;
+            }
+            candidate
+        };
         stats.parsed += 1;
         if src.error_count() > 0 {
             stats.error_files.insert(path.clone());
@@ -517,9 +536,18 @@ fn render(refs: &[Ref], stats: &Stats, lang: Lang, root: &Path) {
         _ => "every reference is guess; no resolution step is implemented for this language",
     };
     out.push_str(&format!("!labels ({}): {rule}\n", lang.name()));
-    out.push_str(
-        "!syntax-only: exact means one same-file, unqualified declaration with no shadowing or import; everything else is guess\n",
-    );
+    let syntax_only = match lang {
+        Lang::Java | Lang::Rust => {
+            "!syntax-only: exact means one same-file, unqualified declaration with no shadowing or import; everything else is guess\n"
+        }
+        Lang::TypeScript | Lang::Tsx => {
+            "!syntax-only: exact means one static import that resolves to the target file and exported name; no type checker runs, so local uses and unresolved imports are guess\n"
+        }
+        _ => {
+            "!syntax-only: no name resolution runs for this language; every row is a text match worth checking\n"
+        }
+    };
+    out.push_str(syntax_only);
     scan_markers(&mut out, stats, lang, root);
 
     print!("{out}");
@@ -663,6 +691,7 @@ fn file_facts(src: &Source, name: &str) -> FileFacts {
     let mut shadows = Vec::new();
     let mut bindings = Vec::new();
     let mut imported = false;
+    let is_ts = matches!(src.lang, Lang::TypeScript | Lang::Tsx);
     visit_all(src.tree.root_node(), &mut |node| {
         if is_import_node(node, src.lang) {
             if let Some(text) = node_text(node, src.bytes())
@@ -677,12 +706,21 @@ fn file_facts(src: &Source, name: &str) -> FileFacts {
             if node_text_range(src.bytes(), start, end) != Some(name) {
                 continue;
             }
-            let scope =
-                enclosing_entry(&decls, start).map(|entry| (entry.start_byte, entry.end_byte));
+            // TypeScript bindings are scoped by block or function and are
+            // visible through their whole scope, including before the
+            // declaration. A later `let`/`var` still shadows the name.
+            let (scope, hoisted) = if is_ts {
+                (Some(ts_shadow_scope(node, src)), true)
+            } else {
+                (
+                    enclosing_entry(&decls, start).map(|entry| (entry.start_byte, entry.end_byte)),
+                    false,
+                )
+            };
             shadows.push(Shadow {
                 start,
                 scope,
-                hoisted: false,
+                hoisted,
             });
         }
 
@@ -698,8 +736,11 @@ fn file_facts(src: &Source, name: &str) -> FileFacts {
         {
             let span = span(name_node);
             bindings.push(span);
-            let scope =
-                enclosing_entry(&decls, span.0).map(|entry| (entry.start_byte, entry.end_byte));
+            let scope = if is_ts {
+                Some(ts_shadow_scope(node, src))
+            } else {
+                enclosing_entry(&decls, span.0).map(|entry| (entry.start_byte, entry.end_byte))
+            };
             if node_text_range(src.bytes(), span.0, span.1) == Some(name) {
                 shadows.push(Shadow {
                     start: span.0,
@@ -748,6 +789,48 @@ fn is_local_item(node: Node, lang: Lang) -> bool {
                 | "generator_function_declaration"
         )
     )
+}
+
+/// A TypeScript binding is visible through its whole lexical scope, including
+/// before its text. `let`/`const` use the enclosing block, `var` and parameters
+/// use the enclosing function, and an unresolved ancestor falls back to the
+/// whole file. Over-wide scopes only turn an `exact` row into `guess`.
+fn ts_shadow_scope(node: Node, src: &Source) -> Span {
+    let function_scoped = match node.kind() {
+        "variable_declarator" => node
+            .parent()
+            .is_some_and(|parent| parent.kind() == "variable_declaration"),
+        "arrow_function" | "required_parameter" | "optional_parameter" | "type_parameter" => true,
+        _ => false,
+    };
+    let kinds: &[&str] = if function_scoped {
+        &[
+            "function_declaration",
+            "generator_function_declaration",
+            "function_expression",
+            "arrow_function",
+            "method_definition",
+        ]
+    } else {
+        &[
+            "statement_block",
+            "for_statement",
+            "for_in_statement",
+            "catch_clause",
+            "switch_body",
+            "class_body",
+            "program",
+        ]
+    };
+    let mut current = Some(node);
+    while let Some(scope) = current {
+        if kinds.contains(&scope.kind()) {
+            return (scope.start_byte(), scope.end_byte());
+        }
+        current = scope.parent();
+    }
+    let root = src.tree.root_node();
+    (root.start_byte(), root.end_byte())
 }
 
 fn is_glob_import(text: &str) -> bool {
@@ -832,6 +915,20 @@ fn binding_ranges(node: Node, lang: Lang) -> Vec<Span> {
         (Lang::TypeScript | Lang::Tsx, "required_parameter" | "optional_parameter") => {
             if let Some(pattern) = node.child_by_field_name("pattern") {
                 collect_names(pattern, &mut out);
+            }
+        }
+        // A single untyped arrow parameter is an `identifier`, not a
+        // `required_parameter`; without this arm it neither shadows nor gets
+        // excluded from the rows.
+        (Lang::TypeScript | Lang::Tsx, "arrow_function") => {
+            // An untyped single parameter has no wrapper node: the grammar
+            // spells it `parameter: (identifier)`, not `parameters`.
+            if let Some(parameter) = node
+                .child_by_field_name("parameter")
+                .or_else(|| node.child_by_field_name("parameters"))
+                && parameter.kind() == "identifier"
+            {
+                out.push(span(parameter));
             }
         }
         (Lang::TypeScript | Lang::Tsx, "catch_clause") => {
@@ -1000,6 +1097,7 @@ fn visit_occurrences(
     if allowed.contains(&node.kind())
         && node_text(node, src) == Some(name)
         && !is_declaration_name(node, lang)
+        && !is_intrinsic_jsx_tag(node, src)
     {
         let call = is_call_position(node, lang);
         out.push(Occurrence {
@@ -1046,6 +1144,25 @@ fn is_declaration_name(node: Node, lang: Lang) -> bool {
         && parent
             .parent()
             .is_some_and(|owner| owner.kind() == "field_declaration")
+}
+
+/// A lowercase JSX tag is an intrinsic element (`<div>`, `<my-widget>`), not a
+/// reference to a binding named `div`. Uppercase and member tags stay
+/// references.
+fn is_intrinsic_jsx_tag(node: Node, src: &[u8]) -> bool {
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    if !matches!(
+        parent.kind(),
+        "jsx_opening_element" | "jsx_closing_element" | "jsx_self_closing_element"
+    ) {
+        return false;
+    }
+    node.kind() == "identifier"
+        && node_text(node, src)
+            .and_then(|text| text.chars().next())
+            .is_some_and(|first| first.is_ascii_lowercase())
 }
 
 /// Innermost declaration whose byte range contains `start`.

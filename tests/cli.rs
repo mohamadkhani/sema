@@ -5260,6 +5260,244 @@ fn refs_typescript_with_an_unparsable_tsconfig_keeps_every_row_guess() {
 }
 
 #[test]
+fn refs_typescript_resolves_each_importer_with_its_own_tsconfig() {
+    let dir = TempDir::new("refs-ts-two-configs");
+    let config = r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["src/*"]}}}"#;
+    dir.write("a/tsconfig.json", config);
+    dir.write("b/tsconfig.json", config);
+    let target = dir.write(
+        "a/src/lib.ts",
+        "export function helper(): number { return 1; }\n",
+    );
+    dir.write(
+        "a/src/ok.ts",
+        "import { helper } from \"@/lib\";\nexport const ok = helper();\n",
+    );
+    dir.write(
+        "b/src/lib.ts",
+        "export function helper(): number { return 2; }\n",
+    );
+    dir.write(
+        "b/src/use.ts",
+        "import { helper } from \"@/lib\";\nexport const use = helper();\n",
+    );
+
+    let run = refs_run(&refs_target(&target, "helper"), &dir.path);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows = refs_rows(&run.stdout);
+    let exact: Vec<&&str> = rows.iter().filter(|row| row.ends_with(" exact")).collect();
+    assert_eq!(exact.len(), 1, "{}", run.stdout);
+    assert!(exact[0].contains("a/src/ok.ts"), "{}", run.stdout);
+    let guess = rows
+        .iter()
+        .find(|row| row.contains("b/src/use.ts"))
+        .expect("the other project's import must be a row");
+    assert!(
+        guess.ends_with(" guess"),
+        "a config from another directory must not promote this row:\n{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn refs_typescript_uses_only_the_best_paths_pattern() {
+    let dir = TempDir::new("refs-ts-path-precedence");
+    dir.write(
+        "tsconfig.json",
+        r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["fallback/*"],"@/lib/*":["special/*"]}}}"#,
+    );
+    let target = dir.write(
+        "fallback/lib/math.ts",
+        "export function add(a: number, b: number): number { return a + b; }\n",
+    );
+    dir.write(
+        "src/use.ts",
+        "import { add } from \"@/lib/math\";\nexport const total = add(1, 2);\n",
+    );
+
+    let run = refs_run(&refs_target(&target, "add"), &dir.path);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows = refs_rows(&run.stdout);
+    assert_eq!(rows.len(), 1, "{}", run.stdout);
+    assert!(
+        rows[0].ends_with(" guess"),
+        "the best pattern's missing target must not fall back:\n{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn refs_typescript_child_paths_replace_inherited_paths() {
+    let dir = TempDir::new("refs-ts-extends-paths");
+    dir.write(
+        "tsconfig.base.json",
+        r#"{"compilerOptions":{"baseUrl":".","paths":{"@/*":["child/src/*"]}}}"#,
+    );
+    dir.write(
+        "child/tsconfig.json",
+        r##"{"extends":"../tsconfig.base.json","compilerOptions":{"baseUrl":".","paths":{"#/*":["src/*"]}}}"##,
+    );
+    let target = dir.write(
+        "child/src/math.ts",
+        "export function add(a: number, b: number): number { return a + b; }\n",
+    );
+    dir.write(
+        "child/src/use.ts",
+        "import { add as at } from \"@/math\";\nimport { add as hash } from \"#/math\";\nexport const a = at(1, 2);\nexport const b = hash(1, 2);\n",
+    );
+
+    let run = refs_run(&refs_target(&target, "add"), &dir.path);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows = refs_rows(&run.stdout);
+    assert_eq!(rows.len(), 2, "{}", run.stdout);
+    let inherited = rows
+        .iter()
+        .find(|row| row.contains("use.ts::a:"))
+        .expect("the inherited-alias row");
+    assert!(
+        inherited.ends_with(" guess"),
+        "a child paths object must replace, not merge, the parent:\n{}",
+        run.stdout
+    );
+    let own = rows
+        .iter()
+        .find(|row| row.contains("use.ts::b:"))
+        .expect("the child-alias row");
+    assert!(own.ends_with(" exact"), "{}", run.stdout);
+}
+
+#[test]
+fn refs_typescript_finds_an_aliased_default_import() {
+    let dir = TempDir::new("refs-ts-default-alias");
+    dir.write("tsconfig.json", "{}\n");
+    let target = dir.write(
+        "default.ts",
+        "export default function greet(name: string): string { return name; }\n",
+    );
+    dir.write(
+        "use.ts",
+        "import g from \"./default\";\nexport const message = g(\"codec\");\n",
+    );
+
+    let run = refs_run(&refs_target(&target, "greet"), &dir.path);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows = refs_rows(&run.stdout);
+    assert_eq!(rows.len(), 1, "{}", run.stdout);
+    assert!(rows[0].contains("use.ts::message:2 "), "{}", run.stdout);
+    assert!(
+        rows[0].ends_with(" exact"),
+        "the prefilter must not drop a default import with a different local name:\n{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn refs_typescript_finds_a_renamed_export() {
+    let dir = TempDir::new("refs-ts-renamed-export");
+    dir.write("tsconfig.json", "{}\n");
+    let target = dir.write(
+        "math.ts",
+        "function add(a: number, b: number): number { return a + b; }\nexport { add as sum };\n",
+    );
+    dir.write(
+        "use.ts",
+        "import { sum } from \"./math\";\nexport const total = sum(1, 2);\n",
+    );
+
+    let run = refs_run(&refs_target(&target, "add"), &dir.path);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows = refs_rows(&run.stdout);
+    assert_eq!(rows.len(), 1, "{}", run.stdout);
+    assert!(rows[0].contains("use.ts::total:2 "), "{}", run.stdout);
+    assert!(
+        rows[0].ends_with(" exact"),
+        "the prefilter must follow an export alias:\n{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn refs_typescript_shadowing_parameters_and_later_bindings_are_guess() {
+    let dir = TempDir::new("refs-ts-shadow-scope");
+    dir.write("tsconfig.json", "{}\n");
+    let target = dir.write(
+        "math.ts",
+        "export function add(a: number, b: number): number { return a + b; }\n",
+    );
+    dir.write(
+        "arrow.ts",
+        "import { add } from \"./math\";\nexport const inc = add => add + 1;\n",
+    );
+    dir.write(
+        "later.ts",
+        "import { add } from \"./math\";\nexport function run() {\n  const first = add(1, 2);\n  let add = 3;\n  return first + add;\n}\n",
+    );
+    dir.write(
+        "hoisted-var.ts",
+        "import { add } from \"./math\";\nexport function run() {\n  const first = add(1, 2);\n  var add = 3;\n  return first + add;\n}\n",
+    );
+
+    let run = refs_run(&refs_target(&target, "add"), &dir.path);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows = refs_rows(&run.stdout);
+    assert_eq!(refs_count(&rows, " exact"), 0, "{}", run.stdout);
+    assert!(
+        rows.iter().all(|row| row.ends_with(" guess")),
+        "{}",
+        run.stdout
+    );
+    // The arrow parameter is excluded as a binding, leaving only the body use.
+    assert_eq!(
+        rows.iter().filter(|row| row.contains("arrow.ts")).count(),
+        1,
+        "{}",
+        run.stdout
+    );
+    assert!(
+        rows.iter().any(|row| row.contains("arrow.ts::inc")),
+        "{}",
+        run.stdout
+    );
+    for file in ["later.ts", "hoisted-var.ts"] {
+        assert_eq!(
+            rows.iter().filter(|row| row.contains(file)).count(),
+            2,
+            "{}",
+            run.stdout
+        );
+    }
+}
+
+#[test]
+fn refs_tsx_ignores_intrinsic_jsx_tags() {
+    let dir = TempDir::new("refs-tsx-intrinsic");
+    dir.write("tsconfig.json", "{}\n");
+    let target = dir.write(
+        "lib.tsx",
+        "export function div(): string { return \"div\"; }\n",
+    );
+    dir.write(
+        "use.tsx",
+        "import { div } from \"./lib\";\nexport const view = () => <div />;\n",
+    );
+
+    let run = refs_run(&refs_target(&target, "div"), &dir.path);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(
+        refs_rows(&run.stdout).is_empty(),
+        "a lowercase JSX tag is an intrinsic element, not a binding use:\n{}",
+        run.stdout
+    );
+}
+
+#[test]
 fn refs_typescript_returns_labelled_guess_rows() {
     let run = codec(&["refs", "fixtures/Point.ts::Point.x", "--root", "fixtures"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
@@ -5274,6 +5512,18 @@ fn refs_typescript_returns_labelled_guess_rows() {
         run.stdout
             .contains("!labels (typescript): exact only when a static import resolves"),
         "{}",
+        run.stdout
+    );
+    assert!(
+        run.stdout
+            .contains("!syntax-only: exact means one static import that resolves"),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        !run.stdout
+            .contains("!syntax-only: exact means one same-file, unqualified declaration"),
+        "TypeScript must not print the same-file warning:\n{}",
         run.stdout
     );
     assert!(run.stdout.contains("!refs: 0 exact,"), "{}", run.stdout);

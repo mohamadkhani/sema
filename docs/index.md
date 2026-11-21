@@ -37,6 +37,7 @@ claim goes stale silently and misleads the next session.
 | [0006 — Java member references stay guess-only](decisions/0006-java-exact-labels.md) | Per-language label rule; no syntax-only promotion of Java members |
 | [0007 — language registry and capability profiles](decisions/0007-language-registry.md) | SupportLang registry, six languages, capability gates, build cost |
 | [0008 — HTML templates are navigation-only](decisions/0008-html-templates.md) | Read-only template contract; Angular `@if`/`@for` blocks are flattened by the HTML grammar, so the slice waits on an option |
+| [0009 — TypeScript module labels](decisions/0009-typescript-module-labels.md) | Static-import resolution, per-importer tsconfig, `paths` precedence, shadowing; supersedes 0005 for TypeScript/Tsx |
 
 ### Operations
 
