@@ -36,6 +36,7 @@ claim goes stale silently and misleads the next session.
 | [0005 — reference labels and the syntax-only call graph](decisions/0005-reference-labels.md) | Exact/guess rule, prefilter measurements, call-graph limits |
 | [0006 — Java member references stay guess-only](decisions/0006-java-exact-labels.md) | Per-language label rule; no syntax-only promotion of Java members |
 | [0007 — language registry and capability profiles](decisions/0007-language-registry.md) | SupportLang registry, six languages, capability gates, build cost |
+| [0008 — HTML templates are navigation-only](decisions/0008-html-templates.md) | Read-only template contract; Angular `@if`/`@for` blocks are flattened by the HTML grammar, so the slice waits on an option |
 
 ### Operations
 
