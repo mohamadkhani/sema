@@ -57,11 +57,12 @@ codec callees <target> [--depth N] [--root PATH]
 ```
 
 The read commands (`outline`, `show`, `find`, `tree`, `refs`) accept `--rev
-REV`, where REV is any expression `git rev-parse` accepts. Revision mode reads
-blobs with `git cat-file` and file lists with `git ls-tree`; it never checks
-out, writes, or touches the working tree or index. Without `--rev` they read
-the working tree and do not require a git repository. `apply` rejects `--rev`
-with exit 2; `check`, `callers`, and `callees` do not take it.
+REV`, where REV is any commit-ish expression `git rev-parse` accepts. Revision
+mode reads blobs with `git cat-file` and file lists with `git ls-tree`; it never
+checks out, writes, or touches the working tree or index. A bare repository
+works too. Without `--rev` they read the working tree and do not require a git
+repository. `apply` rejects `--rev` with exit 2; `check`, `callers`, and
+`callees` do not take it.
 
 `refs`, `callers` and `callees` label every row `exact` or `guess`. For Java
 and Rust, `exact` requires a same-file, unqualified occurrence of a type or

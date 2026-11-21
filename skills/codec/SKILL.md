@@ -56,9 +56,10 @@ codec find 'self.$M($$$A)' --in src --limit 20
 ### Revisions
 
 Read commands (`outline`, `show`, `find`, `tree`, `refs`) accept `--rev REV`,
-where REV is any expression `git rev-parse` accepts. Revision mode is
-read-only: it reads blobs through git, never checks out, and never touches the
-working tree or index. The default is the working tree.
+where REV is any commit-ish expression `git rev-parse` accepts. Revision mode
+is read-only: it reads blobs through git, never checks out, and never touches
+the working tree or index. The default is the working tree. A tracked symlink
+is not parsed as source; pass its target path instead.
 
 ```sh
 codec show --rev origin/main 'src/main.rs::main'

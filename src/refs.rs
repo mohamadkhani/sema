@@ -249,10 +249,10 @@ pub(crate) fn target_paths(
         }
     };
     if kind.is_none() {
-        return Err(Failure::not_found(format!(
-            "no such path: {}",
-            root.display()
-        )));
+        return Err(match revision {
+            Some(revision) => revision.missing(root),
+            None => Failure::not_found(format!("no such path: {}", root.display())),
+        });
     }
     if kind == Some(Kind::File) {
         match Lang::from_path(root) {

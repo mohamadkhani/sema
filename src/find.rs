@@ -70,10 +70,10 @@ pub fn run(
     };
     let single = kind == Some(Kind::File);
     if kind.is_none() {
-        return Err(Failure::not_found(format!(
-            "no such path: {}",
-            in_path.display()
-        )));
+        return Err(match revision {
+            Some(revision) => revision.missing(in_path),
+            None => Failure::not_found(format!("no such path: {}", in_path.display())),
+        });
     }
     if single && Lang::from_path(in_path).is_none() {
         return Err(Failure::new(

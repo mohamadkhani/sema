@@ -70,9 +70,10 @@ whenever `NO_COLOR` is set. Agent output never carries ANSI codes.
 ### Revisions
 
 `outline`, `tree`, `show`, `find`, and `refs` accept `--rev <revision>`, where
-the revision is any expression `git rev-parse` accepts: a commit hash, branch,
-tag, `HEAD~2`, or a pull-request head. The default is the working tree, and
-without `--rev` codec does not require a git repository.
+the revision is any commit-ish expression `git rev-parse` accepts: a commit
+hash, branch, tag, `HEAD~2`, or a pull-request head. The default is the working
+tree, and without `--rev` codec does not require a git repository. Revision
+mode also works in a bare repository.
 
 ```sh
 codec show --rev HEAD~1 'src/main.rs::main'
@@ -87,6 +88,13 @@ with `git ls-tree`; it never checks out, never writes, and never touches the
 working tree or index. Hashes come from the blob text at that revision. Paths
 may be relative to the current directory or to the repository root, and symbol
 handles keep the same `path::Container.member` grammar.
+
+The file list is the revision's tracked tree. A tracked file that a `.gitignore`
+rule matches still appears, submodules are omitted, and tracked symlinks are
+skipped in directory scans; asking for a symlink path directly is an error that
+names it. Git attributes that apply eol conversion or a smudge filter can make
+the blob hash differ from the bytes a checkout would write. On Unix, paths are
+read as raw bytes; on other platforms a non-UTF-8 path is converted lossily.
 
 A missing revision exits 2 and names it; a path that does not exist at that
 revision exits 1. `apply` is working-tree-only and rejects `--rev` with exit 2;

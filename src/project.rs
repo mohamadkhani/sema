@@ -37,10 +37,10 @@ pub fn run(root: &Path, opts: &Options, revision: Option<&Revision>) -> Result<(
     };
     let single = kind == Some(Kind::File);
     if kind.is_none() {
-        return Err(Failure::not_found(format!(
-            "no such path: {}",
-            root.display()
-        )));
+        return Err(match revision {
+            Some(revision) => revision.missing(root),
+            None => Failure::not_found(format!("no such path: {}", root.display())),
+        });
     }
 
     let paths: Vec<PathBuf> = if single {

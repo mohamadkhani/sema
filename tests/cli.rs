@@ -5944,6 +5944,141 @@ fn rev_apply_and_rev_errors_use_the_documented_exit_codes() {
         "{}",
         missing_path.stderr
     );
+    assert!(
+        missing_path.stderr.contains(&fixture.second),
+        "{}",
+        missing_path.stderr
+    );
+
+    for args in [
+        vec!["tree", "--rev", &fixture.second, "src/missing"],
+        vec![
+            "find",
+            "--rev",
+            &fixture.second,
+            "old_name($$$A)",
+            "--in",
+            "src/missing",
+        ],
+        vec![
+            "refs",
+            "--rev",
+            &fixture.second,
+            "src/lib.rs::new_name",
+            "--root",
+            "src/missing",
+        ],
+    ] {
+        let run = codec_in(&args, dir);
+        assert_eq!(run.code, 1, "{args:?}: {}", run.stderr);
+        assert!(
+            run.stderr.contains(&fixture.second),
+            "{args:?}: {}",
+            run.stderr
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn rev_skips_a_tracked_symlink_and_rejects_it_as_a_target() {
+    let dir = TempDir::new("rev-symlink");
+    git(&dir.path, &["init", "--quiet"]);
+    dir.write("src/lib.rs", "pub fn target() -> u32 {\n    1\n}\n");
+    git(&dir.path, &["add", "."]);
+    git(&dir.path, &["commit", "--quiet", "-m", "first"]);
+    let first = git(&dir.path, &["rev-parse", "HEAD"]);
+
+    dir.write(
+        "src/lib.rs",
+        "pub fn target() -> u32 {\n    2\n}\n\npub fn second() -> u32 {\n    3\n}\n",
+    );
+    std::os::unix::fs::symlink("lib.rs", dir.path.join("src/link.rs")).expect("create symlink");
+    git(&dir.path, &["add", "."]);
+    git(&dir.path, &["commit", "--quiet", "-m", "second"]);
+    let second = git(&dir.path, &["rev-parse", "HEAD"]);
+    git(&dir.path, &["reset", "--hard", "--quiet", &first]);
+
+    let tree = codec_in(&["tree", "--rev", &second, "src"], &dir.path);
+    assert_eq!(tree.code, 0, "{}", tree.stderr);
+    assert!(tree.stdout.contains("lib.rs (2 decls)"), "{}", tree.stdout);
+    assert!(!tree.stdout.contains("link.rs"), "{}", tree.stdout);
+
+    let find = codec_in(
+        &[
+            "find",
+            "--rev",
+            &second,
+            "pub fn target($$$A) -> u32 { $$$B }",
+            "--in",
+            "src",
+        ],
+        &dir.path,
+    );
+    assert_eq!(find.code, 0, "{}", find.stderr);
+    assert!(
+        find.stdout.contains("src/lib.rs::target"),
+        "{}",
+        find.stdout
+    );
+    assert!(!find.stdout.contains("link.rs"), "{}", find.stdout);
+
+    for args in [
+        vec!["show", "--rev", &second, "src/link.rs::target"],
+        vec!["outline", "--rev", &second, "src/link.rs"],
+    ] {
+        let run = codec_in(&args, &dir.path);
+        assert_eq!(run.code, 2, "{args:?}: {}", run.stderr);
+        assert!(run.stdout.is_empty(), "{args:?}: {}", run.stdout);
+        assert!(run.stderr.contains("symlink"), "{args:?}: {}", run.stderr);
+        assert!(
+            run.stderr.contains("src/link.rs"),
+            "{args:?}: {}",
+            run.stderr
+        );
+    }
+
+    let target = codec_in(&["show", "--rev", &second, "src/lib.rs::second"], &dir.path);
+    assert_eq!(target.code, 0, "{}", target.stderr);
+    assert!(target.stdout.contains("pub fn second"), "{}", target.stdout);
+}
+
+#[test]
+fn rev_reads_a_bare_repository() {
+    let source = TempDir::new("rev-bare-source");
+    git(&source.path, &["init", "--quiet"]);
+    source.write("src/lib.rs", "pub fn plain() {}\n");
+    git(&source.path, &["add", "."]);
+    git(&source.path, &["commit", "--quiet", "-m", "first"]);
+
+    let bare = TempDir::new("rev-bare");
+    let bare_path = bare.path.join("repo.git");
+    git(
+        &source.path,
+        &[
+            "clone",
+            "--bare",
+            source.path.to_str().expect("utf-8 path"),
+            bare_path.to_str().expect("utf-8 path"),
+        ],
+    );
+
+    let run = codec_in(&["show", "--rev", "HEAD", "src/lib.rs::plain"], &bare_path);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.contains("pub fn plain"), "{}", run.stdout);
+}
+
+#[test]
+fn rev_mode_treats_a_colon_path_literally() {
+    let dir = TempDir::new("rev-magic-path");
+    git(&dir.path, &["init", "--quiet"]);
+    dir.write(":magic/plain.rs", "pub fn plain() {}\n");
+    git(&dir.path, &["add", "."]);
+    git(&dir.path, &["commit", "--quiet", "-m", "first"]);
+
+    let run = codec_in(&["outline", "--rev", "HEAD", ":magic/plain.rs"], &dir.path);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.contains("plain"), "{}", run.stdout);
 }
 
 #[test]
