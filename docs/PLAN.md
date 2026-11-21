@@ -56,11 +56,15 @@ codec callers <target> [--depth N] [--root PATH]
 codec callees <target> [--depth N] [--root PATH]
 ```
 
-`refs`, `callers` and `callees` label every row `exact` or `guess`. `exact`
-requires a same-file, unqualified occurrence of a type or top-level free Rust
-function whose name has one declaration in the file and no shadowing binding or
-import. Methods, fields, constructors, macros, and every cross-file site are
-`guess`. The label rule is recorded in
+`refs`, `callers` and `callees` label every row `exact` or `guess`. For Java
+and Rust, `exact` requires a same-file, unqualified occurrence of a type or
+top-level free Rust function whose name has one declaration in the file and no
+shadowing binding or import; methods, fields, constructors, macros, and every
+cross-file site are `guess`. For TypeScript and Tsx, `exact` requires a static
+import that resolves through the nearest `tsconfig.json` (`baseUrl` and
+`paths`) to the target file and one of its exported names. Barrel and wildcard
+re-exports, dynamic imports, and aliases outside tsconfig stay `guess`. The
+same-file rule is recorded in
 [`decisions/0005-reference-labels.md`](decisions/0005-reference-labels.md).
 
 Checks and formatters come from `.codec.toml`, discovered upward from the
@@ -296,6 +300,11 @@ Acceptance, all met:
   Methods, fields, constructors, and cross-file sites are always `guess`.
   Every run prints a `!labels (<lang>)` line; Java members stay guess-only
   until a language server (decision 0006).
+- Follow-up (#23): TypeScript and Tsx promote a cross-file row when a static
+  import resolves through the nearest tsconfig's `baseUrl`/`paths` to the
+  target file and exported name. Renamed imports are followed. Barrel and
+  wildcard re-exports, dynamic imports, namespace imports, and aliases outside
+  tsconfig stay `guess`; a missing or unparsable tsconfig disables the step.
 - `callers` and `callees` restrict references to call positions, with `--depth`
   (default 1) and `--root`. BFS is cycle-safe and deduplicated; callees resolve
   only within the target's file, so a cross-file callee is a bare `guess` name.
@@ -312,9 +321,10 @@ Acceptance, all met:
   pattern.
 - 173 integration tests pass; `clippy -D warnings` clean.
 
-Explicit non-goal, still open: no cross-file type resolution. The call graph
-is syntax-only and says so in every output. Overloads, trait dispatch,
-function pointers, Java inheritance, and macros can break an edge.
+Explicit non-goal, still open: no cross-file type resolution beyond local
+TypeScript module imports. The call graph is syntax-only and says so in every
+output. Overloads, trait dispatch, function pointers, Java inheritance, and
+macros can break an edge.
 
 Deliberately not done: a stored reference index, SARIF/JSON output, and a
 precise mode. A language-server layer is the next step if precision is needed.

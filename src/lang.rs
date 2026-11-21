@@ -110,6 +110,19 @@ impl Capabilities {
     }
 }
 
+/// How a language can promote a reference from `guess` to `exact`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ExactRule {
+    /// No resolution step exists; every row is `guess`.
+    None,
+    /// The ADR 0005 same-file rule: a unique, unshadowed type or top-level
+    /// free function used in its own file.
+    SameFile,
+    /// A static import that resolves to the target file and exported name.
+    /// Same-file uses without an import stay `guess`.
+    Module,
+}
+
 /// Node kinds that can carry a reference, grouped by the target's label.
 #[derive(Clone, Copy)]
 pub struct RefProfile {
@@ -118,9 +131,8 @@ pub struct RefProfile {
     pub field_kinds: &'static [&'static str],
     pub other_kinds: &'static [&'static str],
     pub import_kinds: &'static [&'static str],
-    /// True when this language implements the exact-label rule. A language
-    /// without a resolution step labels every row `guess`.
-    pub exact: bool,
+    /// The resolution step this language implements.
+    pub exact: ExactRule,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -240,7 +252,7 @@ const JAVA_REFS: RefProfile = RefProfile {
     field_kinds: &["identifier", "field_identifier"],
     other_kinds: &["identifier", "type_identifier", "field_identifier"],
     import_kinds: &["import_declaration", "package_declaration"],
-    exact: true,
+    exact: ExactRule::SameFile,
 };
 
 const RUST_REFS: RefProfile = RefProfile {
@@ -249,16 +261,22 @@ const RUST_REFS: RefProfile = RefProfile {
     field_kinds: &["identifier", "field_identifier"],
     other_kinds: &["identifier", "type_identifier", "field_identifier"],
     import_kinds: &["use_declaration", "extern_crate_declaration"],
-    exact: true,
+    exact: ExactRule::SameFile,
 };
 
 const TYPESCRIPT_REFS: RefProfile = RefProfile {
-    type_kinds: &["type_identifier"],
+    type_kinds: &["type_identifier", "identifier"],
     function_kinds: &["identifier", "property_identifier"],
     field_kinds: &["identifier", "property_identifier"],
     other_kinds: &["identifier", "type_identifier", "property_identifier"],
-    import_kinds: &["import_statement"],
-    exact: false,
+    // A re-export clause names another module's symbol, not a use site.
+    import_kinds: &["import_statement", "export_clause", "namespace_export"],
+    exact: ExactRule::Module,
+};
+
+const JAVASCRIPT_REFS: RefProfile = RefProfile {
+    exact: ExactRule::None,
+    ..TYPESCRIPT_REFS
 };
 
 const GO_REFS: RefProfile = RefProfile {
@@ -267,7 +285,7 @@ const GO_REFS: RefProfile = RefProfile {
     field_kinds: &["identifier", "field_identifier"],
     other_kinds: &["identifier", "type_identifier", "field_identifier"],
     import_kinds: &["import_declaration"],
-    exact: false,
+    exact: ExactRule::None,
 };
 
 const SPECS: [LangSpec; 6] = [
@@ -329,7 +347,7 @@ const SPECS: [LangSpec; 6] = [
         decls: JAVASCRIPT_DECLS,
         display: DisplayStyle::TypeScript,
         capabilities: READ_CAPABILITIES,
-        refs: TYPESCRIPT_REFS,
+        refs: JAVASCRIPT_REFS,
         valid_shapes: &["export function $F($$$A) { $$$B }"],
     },
     LangSpec {

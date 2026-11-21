@@ -471,22 +471,34 @@ declaration itself, imports, attributes, and binding sites. `--root` defaults
 to `.`; only files of the target's language are scanned. A literal prefilter
 parses only files that contain the name: there is no index.
 
-`exact` is deliberately narrow: the site is in the same file, the target is a
-type or a top-level free Rust function, exactly one declaration in the file has
-that name, no local binding or import shadows it, and the site is not a member
-access, qualified path, attribute, or macro token. Everything else is `guess`.
-Methods, constructors, fields, and constants are always `guess`, because their
-receiver types are not resolved. The rule is per language and every run states
-it in a `!labels (<lang>)` line: Java types can be exact, while Java members and
-cross-file sites stay guess until a language server resolves dispatch (see
-[decision 0006](docs/decisions/0006-java-exact-labels.md)). The summary counts
-both labels; `!errors` and `!skipped` mark files whose references may be
-missing.
+`exact` is deliberately narrow. For Java and Rust the site is in the same file,
+the target is a type or a top-level free Rust function, exactly one declaration
+in the file has that name, no local binding or import shadows it, and the site
+is not a member access, qualified path, attribute, or macro token. Everything
+else is `guess`. Methods, constructors, fields, and constants are always
+`guess`, because their receiver types are not resolved. The rule is per language
+and every run states it in a `!labels (<lang>)` line: Java types can be exact,
+while Java members and cross-file sites stay guess until a language server
+resolves dispatch (see [decision
+0006](docs/decisions/0006-java-exact-labels.md)). The summary counts both
+labels; `!errors` and `!skipped` mark files whose references may be missing.
 
-For TypeScript, Tsx, JavaScript, and Go, every reference is `guess`; the
-`!labels` line says so. TypeScript and Tsx are separate grammars, so a `.ts`
-target does not see `.tsx` uses, and vice versa. Cross-language references are
-not scanned.
+TypeScript and Tsx add a real module-resolution step. codec reads the nearest
+`tsconfig.json` for `baseUrl` and `paths`, resolves relative and alias
+specifiers to candidate files (`.ts`, `.tsx`, `.mts`, `.cts`, and `index.*`),
+and compares the imported binding with the target declaration. A row is `exact`
+only when one static import binds the spelled name, the import resolves to the
+target file, and the imported name is one of the target's exports, including
+`default`. Renamed imports such as `import { add as plus }` are followed. These
+cases stay `guess`: re-exports through an `index.ts` barrel, `export *`,
+dynamic `import()`, namespace imports (`import * as`), same-file uses without
+an import, and aliases declared outside the nearest tsconfig. A missing or
+unparsable tsconfig disables the step without an error, leaving every row
+`guess`.
+
+For JavaScript and Go, every reference is `guess`; the `!labels` line says so.
+TypeScript and Tsx are separate grammars, so a `.ts` target does not see `.tsx`
+uses, and vice versa. Cross-language references are not scanned.
 
 ### callers / callees
 

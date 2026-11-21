@@ -5138,6 +5138,128 @@ fn apply_verify_rolls_back_on_a_real_tsc_error() {
 }
 
 #[test]
+fn refs_typescript_resolves_relative_paths_aliases_and_defaults() {
+    let root = Path::new(ROOT).join("tests/fixtures/ts-refs");
+    let target = root.join("src/lib/math.ts");
+
+    let run = refs_run(&refs_target(&target, "add"), &root);
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows = refs_rows(&run.stdout);
+
+    let exact: Vec<&&str> = rows.iter().filter(|row| row.ends_with(" exact")).collect();
+    assert_eq!(exact.len(), 5, "{}", run.stdout);
+    for file in ["alias.ts", "alias-binding.ts", "baseurl.ts", "relative.ts"] {
+        assert!(
+            exact
+                .iter()
+                .any(|row| row.contains(&format!("features/{file}::"))),
+            "missing exact row for {file}:\n{}",
+            run.stdout
+        );
+    }
+    assert!(
+        exact
+            .iter()
+            .any(|row| row.contains("shadow.ts::importedTotal")),
+        "the unshadowed import use must stay exact:\n{}",
+        run.stdout
+    );
+
+    let guess: Vec<&&str> = rows.iter().filter(|row| row.ends_with(" guess")).collect();
+    assert_eq!(guess.len(), 4, "{}", run.stdout);
+    // A barrel re-export and `export *` name another module, not the target.
+    for file in ["barrel.ts", "star-import.ts"] {
+        assert!(
+            guess
+                .iter()
+                .any(|row| row.contains(&format!("features/{file}::"))),
+            "missing guess row for {file}:\n{}",
+            run.stdout
+        );
+    }
+    // A same-named local and a shadowing parameter are not the import.
+    assert!(
+        guess.iter().any(|row| row.contains("local.ts::localTotal")),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        guess.iter().any(|row| row.contains("shadow.ts::shadowed")),
+        "{}",
+        run.stdout
+    );
+    // A re-export clause is not a use site.
+    assert!(!run.stdout.contains("lib/index.ts::"), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("!refs: 5 exact, 4 guess"),
+        "{}",
+        run.stdout
+    );
+
+    let default = refs_run(
+        &refs_target(&root.join("src/lib/default.ts"), "greet"),
+        &root,
+    );
+    assert_eq!(default.code, 0, "{}", default.stderr);
+    let default_rows = refs_rows(&default.stdout);
+    assert_eq!(default_rows.len(), 1, "{}", default.stdout);
+    assert!(
+        default_rows[0].contains("default-import.ts::message:3 "),
+        "{}",
+        default.stdout
+    );
+    assert!(default_rows[0].ends_with(" exact"), "{}", default.stdout);
+}
+
+#[test]
+fn refs_typescript_without_a_tsconfig_keeps_every_row_guess() {
+    let dir = TempDir::new("refs-ts-no-config");
+    let target = dir.write(
+        "math.ts",
+        "export function add(a: number, b: number): number { return a + b; }\n",
+    );
+    dir.write(
+        "use.ts",
+        "import { add } from \"./math\";\nexport const total = add(1, 2);\n",
+    );
+
+    let run = refs_run(&refs_target(&target, "add"), &dir.path);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stderr.is_empty(), "{}", run.stderr);
+    let rows = refs_rows(&run.stdout);
+    assert_eq!(rows.len(), 1, "{}", run.stdout);
+    assert!(rows[0].ends_with(" guess"), "{}", run.stdout);
+    assert!(
+        run.stdout.contains("!refs: 0 exact, 1 guess"),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn refs_typescript_with_an_unparsable_tsconfig_keeps_every_row_guess() {
+    let dir = TempDir::new("refs-ts-broken-config");
+    dir.write("tsconfig.json", "{ this is not json");
+    let target = dir.write(
+        "math.ts",
+        "export function add(a: number, b: number): number { return a + b; }\n",
+    );
+    dir.write(
+        "use.ts",
+        "import { add } from \"./math\";\nexport const total = add(1, 2);\n",
+    );
+
+    let run = refs_run(&refs_target(&target, "add"), &dir.path);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stderr.is_empty(), "{}", run.stderr);
+    let rows = refs_rows(&run.stdout);
+    assert_eq!(rows.len(), 1, "{}", run.stdout);
+    assert!(rows[0].ends_with(" guess"), "{}", run.stdout);
+}
+
+#[test]
 fn refs_typescript_returns_labelled_guess_rows() {
     let run = codec(&["refs", "fixtures/Point.ts::Point.x", "--root", "fixtures"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
@@ -5150,7 +5272,7 @@ fn refs_typescript_returns_labelled_guess_rows() {
     );
     assert!(
         run.stdout
-            .contains("!labels (typescript): every reference is guess"),
+            .contains("!labels (typescript): exact only when a static import resolves"),
         "{}",
         run.stdout
     );

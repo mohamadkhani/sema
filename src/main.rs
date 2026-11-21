@@ -7,6 +7,7 @@ mod find;
 mod handle;
 mod init;
 mod lang;
+mod modules;
 mod outline;
 mod project;
 mod refs;
