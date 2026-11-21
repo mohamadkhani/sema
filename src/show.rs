@@ -4,6 +4,7 @@ use tree_sitter::Node;
 
 use crate::fail::{Failure, Result};
 use crate::handle;
+use crate::revision::Revision;
 use crate::source::Source;
 use crate::tree::Entry;
 
@@ -13,9 +14,10 @@ pub fn run(
     sig: bool,
     context: usize,
     pretty: bool,
+    revision: Option<&Revision>,
 ) -> Result<()> {
     let (path, symbol) = handle::split_target(target, file)?;
-    let src = Source::load(&path)?;
+    let src = Source::load_at(&path, revision)?;
 
     let (query, line_hint) = handle::split_line_hint(&symbol);
 

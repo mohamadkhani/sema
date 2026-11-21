@@ -148,6 +148,59 @@ fn read(path: &Path) -> String {
     std::fs::read_to_string(path).expect("read temp file")
 }
 
+/// Run git in a fixture repository with a hermetic identity and no global
+/// config. Returns trimmed stdout.
+fn git(dir: &Path, args: &[&str]) -> String {
+    let out = Command::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        .env("GIT_AUTHOR_NAME", "codec test")
+        .env("GIT_AUTHOR_EMAIL", "codec@example.com")
+        .env("GIT_COMMITTER_NAME", "codec test")
+        .env("GIT_COMMITTER_EMAIL", "codec@example.com")
+        .output()
+        .expect("failed to run git");
+    assert!(
+        out.status.success(),
+        "git {args:?} failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+struct RevisionFixture {
+    dir: TempDir,
+    first: String,
+    second: String,
+}
+
+/// Two commits over `src/lib.rs` and `src/main.rs`. The working tree is reset
+/// to the first commit; `second` is kept as a revision to inspect. `new_name`
+/// exists only in the second commit.
+fn revision_fixture(tag: &str) -> RevisionFixture {
+    let dir = TempDir::new(tag);
+    git(&dir.path, &["init", "--quiet"]);
+    dir.write("src/lib.rs", "pub fn old_name() -> u32 {\n    1\n}\n");
+    dir.write("src/main.rs", "fn main() {\n    old_name();\n}\n");
+    git(&dir.path, &["add", "."]);
+    git(&dir.path, &["commit", "--quiet", "-m", "first"]);
+    let first = git(&dir.path, &["rev-parse", "HEAD"]);
+
+    dir.write(
+        "src/lib.rs",
+        "pub fn old_name() -> u32 {\n    1\n}\n\npub fn new_name() -> u32 {\n    old_name() + 1\n}\n",
+    );
+    dir.write("src/main.rs", "fn main() {\n    new_name();\n}\n");
+    git(&dir.path, &["add", "."]);
+    git(&dir.path, &["commit", "--quiet", "-m", "second"]);
+    let second = git(&dir.path, &["rev-parse", "HEAD"]);
+
+    git(&dir.path, &["reset", "--hard", "--quiet", &first]);
+    RevisionFixture { dir, first, second }
+}
+
 /// A temp project whose Rust check prints one generic diagnostic for
 /// `src/a.rs`. The command runs from the project root, as configured checks do.
 fn generic_check_project(tag: &str) -> TempDir {
@@ -5671,4 +5724,280 @@ fn check_parse_only_accepts_all_new_languages() {
     ]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(run.stdout.is_empty(), "{}", run.stdout);
+}
+
+#[test]
+fn show_rev_matches_a_worktree_at_that_revision() {
+    let fixture = revision_fixture("rev-show");
+    let dir = &fixture.dir.path;
+
+    let rev = codec_in(
+        &["show", "--rev", &fixture.second, "src/lib.rs::new_name"],
+        dir,
+    );
+    assert_eq!(rev.code, 0, "{}", rev.stderr);
+    assert!(rev.stdout.contains("pub fn new_name"), "{}", rev.stdout);
+
+    let worktree = dir.join("at-second");
+    let worktree_text = worktree.to_str().expect("utf-8 path");
+    git(
+        dir,
+        &[
+            "worktree",
+            "add",
+            "--detach",
+            worktree_text,
+            &fixture.second,
+        ],
+    );
+    let checked_out = codec_in(&["show", "src/lib.rs::new_name"], &worktree);
+    git(dir, &["worktree", "remove", "--force", worktree_text]);
+    assert_eq!(rev.stdout, checked_out.stdout);
+
+    let missing = codec_in(&["show", "src/lib.rs::new_name"], dir);
+    assert_eq!(missing.code, 1, "{}", missing.stderr);
+    assert!(
+        missing.stderr.contains("symbol not found"),
+        "{}",
+        missing.stderr
+    );
+    let old = codec_in(&["show", "src/lib.rs::old_name"], dir);
+    assert_eq!(old.code, 0, "{}", old.stderr);
+}
+
+#[test]
+fn rev_read_commands_see_the_second_commit() {
+    let fixture = revision_fixture("rev-read");
+    let dir = &fixture.dir.path;
+    let second = &fixture.second;
+
+    let outline = codec_in(&["outline", "--rev", second, "src/lib.rs"], dir);
+    assert_eq!(outline.code, 0, "{}", outline.stderr);
+    assert!(outline.stdout.contains("new_name"), "{}", outline.stdout);
+    let working = codec_in(&["outline", "src/lib.rs"], dir);
+    assert_eq!(working.code, 0, "{}", working.stderr);
+    assert!(!working.stdout.contains("new_name"), "{}", working.stdout);
+
+    let find = codec_in(
+        &[
+            "find",
+            "--rev",
+            second,
+            "old_name($$$A)",
+            "--in",
+            "src/lib.rs",
+        ],
+        dir,
+    );
+    assert_eq!(find.code, 0, "{}", find.stderr);
+    assert!(
+        find.stdout.contains("src/lib.rs::new_name"),
+        "{}",
+        find.stdout
+    );
+    let working = codec_in(&["find", "old_name($$$A)", "--in", "src/lib.rs"], dir);
+    assert_eq!(working.code, 0, "{}", working.stderr);
+    assert!(!working.stdout.contains("new_name"), "{}", working.stdout);
+
+    let tree = codec_in(&["tree", "--rev", second, "src"], dir);
+    assert_eq!(tree.code, 0, "{}", tree.stderr);
+    assert!(tree.stdout.contains("lib.rs (2 decls)"), "{}", tree.stdout);
+    let working = codec_in(&["tree", "src"], dir);
+    assert_eq!(working.code, 0, "{}", working.stderr);
+    assert!(
+        working.stdout.contains("lib.rs (1 decl)"),
+        "{}",
+        working.stdout
+    );
+
+    let refs = codec_in(
+        &[
+            "refs",
+            "--rev",
+            second,
+            "src/lib.rs::new_name",
+            "--root",
+            "src",
+        ],
+        dir,
+    );
+    assert_eq!(refs.code, 0, "{}", refs.stderr);
+    assert!(refs.stdout.contains("src/main.rs::main"), "{}", refs.stdout);
+    let working = codec_in(&["refs", "src/lib.rs::new_name", "--root", "src"], dir);
+    assert_eq!(working.code, 1, "{}", working.stderr);
+    assert!(
+        working.stderr.contains("symbol not found"),
+        "{}",
+        working.stderr
+    );
+
+    let first = codec_in(&["outline", "--rev", &fixture.first, "src/lib.rs"], dir);
+    assert_eq!(first.code, 0, "{}", first.stderr);
+    assert!(!first.stdout.contains("new_name"), "{}", first.stdout);
+}
+
+#[test]
+fn rev_refs_resolves_typescript_imports_at_the_revision() {
+    let dir = TempDir::new("rev-typescript");
+    git(&dir.path, &["init", "--quiet"]);
+    dir.write(
+        "tsconfig.json",
+        "{\"compilerOptions\":{\"baseUrl\":\".\",\"paths\":{\"@lib/*\":[\"src/lib/*\"]}}}\n",
+    );
+    dir.write(
+        "src/lib/math.ts",
+        "export function add(a: number, b: number) { return a + b; }\n",
+    );
+    dir.write(
+        "src/main.ts",
+        "import { add } from \"./lib/math\";\nexport const x = add(1, 2);\n",
+    );
+    git(&dir.path, &["add", "."]);
+    git(&dir.path, &["commit", "--quiet", "-m", "first"]);
+    let first = git(&dir.path, &["rev-parse", "HEAD"]);
+
+    dir.write(
+        "src/lib/math.ts",
+        "export function add(a: number, b: number) { return a + b; }\nexport function sub(a: number, b: number) { return a - b; }\n",
+    );
+    dir.write(
+        "src/main.ts",
+        "import { add, sub } from \"./lib/math\";\nexport const x = add(1, 2);\nexport const y = sub(3, 4);\n",
+    );
+    git(&dir.path, &["add", "."]);
+    git(&dir.path, &["commit", "--quiet", "-m", "second"]);
+    let second = git(&dir.path, &["rev-parse", "HEAD"]);
+    git(&dir.path, &["reset", "--hard", "--quiet", &first]);
+
+    let run = codec_in(
+        &[
+            "refs",
+            "--rev",
+            &second,
+            "src/lib/math.ts::sub",
+            "--root",
+            "src",
+        ],
+        &dir.path,
+    );
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    assert!(run.stdout.contains("src/main.ts::y"), "{}", run.stdout);
+    assert!(run.stdout.contains(" exact"), "{}", run.stdout);
+}
+
+#[test]
+fn rev_paths_resolve_from_the_current_directory_and_the_repo_root() {
+    let fixture = revision_fixture("rev-paths");
+    let src = fixture.dir.path.join("src");
+
+    let local = codec_in(
+        &["show", "--rev", &fixture.second, "lib.rs::new_name"],
+        &src,
+    );
+    assert_eq!(local.code, 0, "{}", local.stderr);
+    assert!(
+        local.stdout.starts_with("lib.rs::new_name"),
+        "{}",
+        local.stdout
+    );
+
+    let rooted = codec_in(
+        &["show", "--rev", &fixture.second, "src/lib.rs::new_name"],
+        &src,
+    );
+    assert_eq!(rooted.code, 0, "{}", rooted.stderr);
+    assert!(
+        rooted.stdout.starts_with("src/lib.rs::new_name"),
+        "{}",
+        rooted.stdout
+    );
+    assert_eq!(
+        local.stdout.split_whitespace().last(),
+        rooted.stdout.split_whitespace().last()
+    );
+}
+
+#[test]
+fn rev_apply_and_rev_errors_use_the_documented_exit_codes() {
+    let fixture = revision_fixture("rev-errors");
+    let dir = &fixture.dir.path;
+
+    let apply = codec_in(&["apply", "--rev", &fixture.second, "-"], dir);
+    assert_eq!(apply.code, 2, "{}", apply.stderr);
+    assert!(apply.stderr.contains("--rev"), "{}", apply.stderr);
+
+    let missing_rev = codec_in(&["outline", "--rev", "no-such-revision", "src/lib.rs"], dir);
+    assert_eq!(missing_rev.code, 2, "{}", missing_rev.stderr);
+    assert!(
+        missing_rev.stderr.contains("no-such-revision"),
+        "{}",
+        missing_rev.stderr
+    );
+
+    let missing_path = codec_in(
+        &["outline", "--rev", &fixture.second, "src/missing.rs"],
+        dir,
+    );
+    assert_eq!(missing_path.code, 1, "{}", missing_path.stderr);
+    assert!(
+        missing_path.stderr.contains("no such path"),
+        "{}",
+        missing_path.stderr
+    );
+}
+
+#[test]
+fn read_commands_still_work_without_a_git_repository() {
+    let dir = TempDir::new("no-git-read");
+    dir.write("src/lib.rs", "pub fn plain() {}\n");
+
+    let outline = codec_in(&["outline", "src/lib.rs"], &dir.path);
+    assert_eq!(outline.code, 0, "{}", outline.stderr);
+    assert!(outline.stdout.contains("plain"), "{}", outline.stdout);
+
+    let rev = codec_in(&["outline", "--rev", "HEAD", "src/lib.rs"], &dir.path);
+    assert_eq!(rev.code, 2, "{}", rev.stderr);
+}
+
+#[test]
+fn rev_mode_does_not_touch_the_working_tree_or_index() {
+    let fixture = revision_fixture("rev-readonly");
+    let dir = &fixture.dir.path;
+    let second = &fixture.second;
+    assert_eq!(git(dir, &["status", "--porcelain"]), "");
+
+    let index = dir.join(".git/index");
+    let before_index = std::fs::read(&index).expect("read index");
+    let before_lib = std::fs::read(dir.join("src/lib.rs")).expect("read lib");
+    let before_main = std::fs::read(dir.join("src/main.rs")).expect("read main");
+
+    let commands: &[&[&str]] = &[
+        &["outline", "--rev", second, "src/lib.rs"],
+        &["show", "--rev", second, "src/lib.rs::new_name"],
+        &["find", "--rev", second, "old_name($$$A)", "--in", "src"],
+        &["tree", "--rev", second, "src"],
+        &[
+            "refs",
+            "--rev",
+            second,
+            "src/lib.rs::new_name",
+            "--root",
+            "src",
+        ],
+    ];
+    for args in commands {
+        let run = codec_in(args, dir);
+        assert_eq!(run.code, 0, "{:?}: {}", args, run.stderr);
+    }
+
+    assert_eq!(std::fs::read(&index).expect("read index"), before_index);
+    assert_eq!(
+        std::fs::read(dir.join("src/lib.rs")).expect("read lib"),
+        before_lib
+    );
+    assert_eq!(
+        std::fs::read(dir.join("src/main.rs")).expect("read main"),
+        before_main
+    );
+    assert_eq!(git(dir, &["status", "--porcelain"]), "");
 }

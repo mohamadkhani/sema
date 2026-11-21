@@ -50,6 +50,7 @@ use crate::handle;
 use crate::lang::{ExactRule, Lang};
 use crate::modules::{self, ModuleGraph};
 use crate::project::collect_paths;
+use crate::revision::{Kind, Revision};
 use crate::source::Source;
 use crate::tree::{Entry, squash};
 
@@ -135,9 +136,9 @@ pub struct Resolved {
 }
 
 /// Resolve `<file>::<symbol>[:line]` to exactly one declaration.
-pub fn resolve(target: &str) -> Result<Resolved> {
+pub fn resolve(target: &str, revision: Option<&Revision>) -> Result<Resolved> {
     let (path, symbol) = handle::split_target(target, None)?;
-    let src = Source::load(&path)?;
+    let src = Source::load_at(&path, revision)?;
 
     let errors = src.error_count();
     if errors > 0 {
@@ -230,14 +231,30 @@ fn ambiguous(path: &Path, query: &str, matches: &mut [(Entry, Node)]) -> Failure
 /// Every supported file under `root` that can carry a reference in `lang`.
 /// The root may be a file or a directory; a missing path is exit 1 and a file
 /// of another language is exit 2, matching `refs` and `callers`.
-pub(crate) fn target_paths(lang: Lang, root: &Path) -> Result<Vec<PathBuf>> {
-    if !root.is_file() && !root.is_dir() {
+pub(crate) fn target_paths(
+    lang: Lang,
+    root: &Path,
+    revision: Option<&Revision>,
+) -> Result<Vec<PathBuf>> {
+    let kind = match revision {
+        Some(revision) => revision.kind(root),
+        None => {
+            if root.is_file() {
+                Some(Kind::File)
+            } else if root.is_dir() {
+                Some(Kind::Dir)
+            } else {
+                None
+            }
+        }
+    };
+    if kind.is_none() {
         return Err(Failure::not_found(format!(
             "no such path: {}",
             root.display()
         )));
     }
-    if root.is_file() {
+    if kind == Some(Kind::File) {
         match Lang::from_path(root) {
             None => {
                 return Err(Failure::new(
@@ -264,10 +281,13 @@ pub(crate) fn target_paths(lang: Lang, root: &Path) -> Result<Vec<PathBuf>> {
         }
     }
 
-    let mut paths: Vec<PathBuf> = if root.is_file() {
+    let mut paths: Vec<PathBuf> = if kind == Some(Kind::File) {
         vec![root.to_path_buf()]
     } else {
-        collect_paths(root)
+        match revision {
+            Some(revision) => revision.list_files(root)?,
+            None => collect_paths(root),
+        }
     };
     paths.retain(|path| Lang::from_path(path) == Some(lang));
     paths.sort();
@@ -277,14 +297,18 @@ pub(crate) fn target_paths(lang: Lang, root: &Path) -> Result<Vec<PathBuf>> {
 /// Collect every reference to `target` under `root`, sorted by path and start
 /// byte. Files of other languages are never scanned: a Rust symbol cannot be
 /// referenced by Java code.
-pub fn find_refs(target: &Resolved, root: &Path) -> Result<(Vec<Ref>, Stats)> {
+pub fn find_refs(
+    target: &Resolved,
+    root: &Path,
+    revision: Option<&Revision>,
+) -> Result<(Vec<Ref>, Stats)> {
     debug_assert!(
         target.entry.start_byte <= target.node_start && target.node_end <= target.entry.end_byte,
         "resolved node lies outside its declaration"
     );
 
     let lang = target.src.lang;
-    let paths = target_paths(lang, root)?;
+    let paths = target_paths(lang, root, revision)?;
 
     let name = last_segment(&target.entry.sym);
     let profile = lang.refs_profile();
@@ -293,7 +317,7 @@ pub fn find_refs(target: &Resolved, root: &Path) -> Result<(Vec<Ref>, Stats)> {
     // config is missing or unparsable this stays `None` and every row is
     // `guess`, which is the pre-#23 behaviour.
     let module = if profile.exact == ExactRule::Module {
-        ModuleGraph::new(&target.src, &target.entry)
+        ModuleGraph::new(&target.src, &target.entry, revision)
     } else {
         None
     };
@@ -306,7 +330,11 @@ pub fn find_refs(target: &Resolved, root: &Path) -> Result<(Vec<Ref>, Stats)> {
 
         // The prefilter is per run, not a stored index: a file whose text does
         // not contain the name cannot contain a reference to it.
-        let Ok(text) = fs::read_to_string(path) else {
+        let text = match revision {
+            Some(revision) => revision.read(path).ok(),
+            None => fs::read_to_string(path).ok(),
+        };
+        let Some(text) = text else {
             stats.skipped_files.insert(path.clone());
             continue;
         };
@@ -344,7 +372,11 @@ pub fn find_refs(target: &Resolved, root: &Path) -> Result<(Vec<Ref>, Stats)> {
             .into_iter()
             .map(|(entry, _)| entry)
             .collect();
-        let same_file = profile.exact == ExactRule::SameFile && same_file(path, &target.src.path);
+        let same_file = profile.exact == ExactRule::SameFile
+            && match revision {
+                Some(revision) => revision.same_file(path, &target.src.path),
+                None => same_file(path, &target.src.path),
+            };
         let imports = module
             .as_ref()
             .map(|_| modules::import_bindings(&src))
@@ -495,9 +527,9 @@ pub(crate) fn call_sites(src: &Source, entry: &Entry) -> Vec<Ref> {
     out
 }
 
-pub fn run(target: &str, root: &Path) -> Result<()> {
-    let resolved = resolve(target)?;
-    let (refs, stats) = find_refs(&resolved, root)?;
+pub fn run(target: &str, root: &Path, revision: Option<&Revision>) -> Result<()> {
+    let resolved = resolve(target, revision)?;
+    let (refs, stats) = find_refs(&resolved, root, revision)?;
     render(&refs, &stats, resolved.src.lang, root);
     Ok(())
 }

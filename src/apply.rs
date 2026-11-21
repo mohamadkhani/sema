@@ -141,7 +141,18 @@ struct Edit {
     op: usize,
 }
 
-pub fn run(path: &Path, dry_run: bool, no_fmt: bool, verify: bool) -> Result<()> {
+pub fn run(
+    path: &Path,
+    dry_run: bool,
+    no_fmt: bool,
+    verify: bool,
+    revision: Option<&str>,
+) -> Result<()> {
+    if let Some(revision) = revision {
+        return Err(Failure::usage(format!(
+            "apply does not support --rev {revision}: it edits the working tree only"
+        )));
+    }
     if verify && dry_run {
         return Err(Failure::usage(
             "--dry-run and --verify cannot be combined; verification needs a written file",

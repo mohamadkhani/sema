@@ -5,6 +5,7 @@ use tree_sitter::{Parser, Tree};
 
 use crate::fail::{Failure, Result, USAGE};
 use crate::lang::Lang;
+use crate::revision::Revision;
 
 /// A parsed file: text, tree, and a short content hash.
 pub struct Source {
@@ -21,6 +22,18 @@ impl Source {
         let text = fs::read_to_string(path)
             .map_err(|e| Failure::not_found(format!("cannot read {}: {e}", path.display())))?;
         Self::parse(path, text)
+    }
+
+    /// Load from the working tree, or read the blob from a git revision.
+    pub fn load_at(path: &Path, revision: Option<&Revision>) -> Result<Self> {
+        match revision {
+            Some(revision) => {
+                ensure_supported(path)?;
+                let text = revision.read(path)?;
+                Self::parse(path, text)
+            }
+            None => Self::load(path),
+        }
     }
 
     /// Parse text that is not on disk, such as a proposed transaction result.

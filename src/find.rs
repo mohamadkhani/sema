@@ -15,6 +15,7 @@ use rayon::prelude::*;
 use crate::fail::{Failure, Result, USAGE};
 use crate::lang::Lang;
 use crate::project::collect_paths;
+use crate::revision::{Kind, Revision};
 use crate::source::Source;
 use crate::tree::{self, Entry};
 
@@ -39,6 +40,7 @@ pub fn run(
     lang: Option<Lang>,
     limit: Option<usize>,
     pretty: bool,
+    revision: Option<&Revision>,
 ) -> Result<()> {
     if pattern.trim().is_empty() {
         return Err(Failure::usage(
@@ -54,8 +56,20 @@ pub fn run(
         return Err(Failure::usage("--limit must be at least 1"));
     }
 
-    let single = in_path.is_file();
-    if !single && !in_path.is_dir() {
+    let kind = match revision {
+        Some(revision) => revision.kind(in_path),
+        None => {
+            if in_path.is_file() {
+                Some(Kind::File)
+            } else if in_path.is_dir() {
+                Some(Kind::Dir)
+            } else {
+                None
+            }
+        }
+    };
+    let single = kind == Some(Kind::File);
+    if kind.is_none() {
         return Err(Failure::not_found(format!(
             "no such path: {}",
             in_path.display()
@@ -90,7 +104,10 @@ pub fn run(
     let mut paths = if single {
         vec![in_path.to_path_buf()]
     } else {
-        collect_paths(in_path)
+        match revision {
+            Some(revision) => revision.list_files(in_path)?,
+            None => collect_paths(in_path),
+        }
     };
     if let Some(only) = lang {
         paths.retain(|path| Lang::from_path(path) == Some(only));
@@ -126,7 +143,7 @@ pub fn run(
             .copied()
             .filter(|name| *name != group_lang.name())
             .collect();
-        let scan = scan(*group_lang, pattern, &others, files, single)?;
+        let scan = scan(*group_lang, pattern, &others, files, single, revision)?;
         hits.extend(scan.hits);
         error_files += scan.error_files;
         skipped_files += scan.skipped_files;
@@ -183,6 +200,7 @@ fn scan(
     others: &[&str],
     files: &[PathBuf],
     strict: bool,
+    revision: Option<&Revision>,
 ) -> Result<Scan> {
     let support = lang.support_lang();
     let source = pattern_source(pattern);
@@ -200,7 +218,7 @@ fn scan(
     let rows: Vec<Result<Option<FileScan>>> = files
         .par_iter()
         .map(|path| {
-            let src = match Source::load(path) {
+            let src = match Source::load_at(path, revision) {
                 Ok(src) => src,
                 Err(err) if strict => return Err(err),
                 Err(_) => return Ok(None),

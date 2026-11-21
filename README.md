@@ -49,14 +49,14 @@ writing them. Existing skill directories are backed up before replacement.
 ```sh
 codec init [PATH] [--force]
 codec langs
-codec outline <file> [--depth N] [--kind method,field,...]
-codec tree [PATH] [--depth N] [--kind method,field,...]
-codec show <file>::<symbol>[:LINE] [--sig] [--context N]
-codec show --in <file> <symbol> [--sig] [--context N]
-codec find '<pattern>' [--in PATH] [--lang java|rust|typescript|tsx|javascript|go] [--limit N]
+codec outline <file> [--depth N] [--kind method,field,...] [--rev REV]
+codec tree [PATH] [--depth N] [--kind method,field,...] [--rev REV]
+codec show <file>::<symbol>[:LINE] [--sig] [--context N] [--rev REV]
+codec show --in <file> <symbol> [--sig] [--context N] [--rev REV]
+codec find '<pattern>' [--in PATH] [--lang java|rust|typescript|tsx|javascript|go] [--limit N] [--rev REV]
 codec apply [FILE] [--dry-run] [--verify] [--no-fmt]
 codec check [--parse-only] <path...>
-codec refs <target> [--root PATH]
+codec refs <target> [--root PATH] [--rev REV]
 codec callers <target> [--depth N] [--root PATH] [--receiver NAME]
 codec callees <target> [--depth N] [--root PATH]
 ```
@@ -66,6 +66,32 @@ numbers in `show`.
 
 Help and error output are colored on a terminal, plain when piped, and plain
 whenever `NO_COLOR` is set. Agent output never carries ANSI codes.
+
+### Revisions
+
+`outline`, `tree`, `show`, `find`, and `refs` accept `--rev <revision>`, where
+the revision is any expression `git rev-parse` accepts: a commit hash, branch,
+tag, `HEAD~2`, or a pull-request head. The default is the working tree, and
+without `--rev` codec does not require a git repository.
+
+```sh
+codec show --rev HEAD~1 'src/main.rs::main'
+codec outline --rev origin/main src/main.rs
+codec find --rev HEAD~1 'main' --in src
+codec tree --rev HEAD~1 src --depth 1
+codec refs --rev HEAD~1 'src/main.rs::main' --root src
+```
+
+Revision mode is read-only. codec reads blobs with `git cat-file` and file lists
+with `git ls-tree`; it never checks out, never writes, and never touches the
+working tree or index. Hashes come from the blob text at that revision. Paths
+may be relative to the current directory or to the repository root, and symbol
+handles keep the same `path::Container.member` grammar.
+
+A missing revision exits 2 and names it; a path that does not exist at that
+revision exits 1. `apply` is working-tree-only and rejects `--rev` with exit 2;
+`check`, `callers`, and `callees` do not take it. Rev-mode read commands do not
+need `.codec.toml`.
 
 ### langs
 
@@ -609,7 +635,8 @@ These are part of the interface; an agent branches on them.
 `find` returns 0 when it finds nothing, and it never returns 3: it still prints
 the shapes it found and marks a degraded scan with `!errors`, `!skipped` or
 `!files` (see above). `check` returns 0 whenever it ran; error diagnostics are
-rows, not an exit code.
+rows, not an exit code. A missing `--rev` revision exits 2 and names it; a path
+absent at that revision exits 1.
 
 ## Measured cost
 
