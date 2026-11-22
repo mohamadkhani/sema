@@ -389,15 +389,7 @@ pub fn find_refs(target: &Resolved, root: &Path) -> Result<(Vec<Ref>, Stats)> {
                             })
                     }
                     ExactRule::Module => module.as_ref().is_some_and(|module| {
-                        import_resolves(
-                            module,
-                            path,
-                            need,
-                            &imports,
-                            &occurrence.kind,
-                            occurrence.start,
-                            facts.as_ref(),
-                        )
+                        import_resolves(module, path, need, &imports, &occurrence, facts.as_ref())
                     }),
                     ExactRule::None => false,
                 };
@@ -437,14 +429,14 @@ fn import_resolves(
     importer: &Path,
     name: &str,
     imports: &[modules::Import],
-    kind: &str,
-    start: usize,
+    occurrence: &Occurrence,
     facts: Option<&FileFacts>,
 ) -> bool {
-    if !matches!(kind, "identifier" | "type_identifier") {
+    if occurrence.qualified || !matches!(occurrence.kind.as_str(), "identifier" | "type_identifier")
+    {
         return false;
     }
-    if facts.is_some_and(|facts| facts.is_shadowed(start)) {
+    if facts.is_some_and(|facts| facts.is_shadowed(occurrence.start)) {
         return false;
     }
     let mut binding = imports.iter().filter(|import| import.local == name);
@@ -800,6 +792,9 @@ fn ts_shadow_scope(node: Node, src: &Source) -> Span {
         "variable_declarator" => node
             .parent()
             .is_some_and(|parent| parent.kind() == "variable_declaration"),
+        // A for-of/for-in head drops the declaration wrapper: `var`, `let`,
+        // and `const` are anonymous children of `for_in_statement`.
+        "for_in_statement" => for_head_is_var(node),
         "arrow_function" | "required_parameter" | "optional_parameter" | "type_parameter" => true,
         _ => false,
     };
@@ -819,6 +814,8 @@ fn ts_shadow_scope(node: Node, src: &Source) -> Span {
             "catch_clause",
             "switch_body",
             "class_body",
+            "interface_body",
+            "type_alias_declaration",
             "program",
         ]
     };
@@ -831,6 +828,12 @@ fn ts_shadow_scope(node: Node, src: &Source) -> Span {
     }
     let root = src.tree.root_node();
     (root.start_byte(), root.end_byte())
+}
+
+fn for_head_is_var(node: Node) -> bool {
+    let mut cursor = node.walk();
+    node.children(&mut cursor)
+        .any(|child| child.kind() == "var")
 }
 
 fn is_glob_import(text: &str) -> bool {
@@ -942,6 +945,15 @@ fn binding_ranges(node: Node, lang: Lang) -> Vec<Span> {
             }
         }
         (Lang::TypeScript | Lang::Tsx, "type_parameter") => {
+            name_or_first_identifier(node, &mut out);
+        }
+        // Conditional-type `infer` names and mapped-type keys are bindings.
+        // Neither has a `name` field, so take the first type identifier.
+        (Lang::TypeScript | Lang::Tsx, "infer_type" | "mapped_type_clause") => {
+            name_or_first_identifier(node, &mut out);
+        }
+        // An index signature's key is a parameter, not a reference row.
+        (Lang::TypeScript | Lang::Tsx, "index_signature") => {
             name_or_first_identifier(node, &mut out);
         }
         _ => {}
@@ -1060,6 +1072,10 @@ struct Occurrence {
     kind: String,
     name: String,
     call: bool,
+    /// The occurrence is part of a qualified path. Kept separate from
+    /// `uncertain`: `uncertain` is true for every type-like identifier, while
+    /// this must reject only an actually qualified spelling.
+    qualified: bool,
     uncertain: bool,
     receiver: Option<String>,
 }
@@ -1100,6 +1116,7 @@ fn visit_occurrences(
         && !is_intrinsic_jsx_tag(node, src)
     {
         let call = is_call_position(node, lang);
+        let qualified = is_qualified(node, lang);
         out.push(Occurrence {
             start: node.start_byte(),
             end: node.end_byte(),
@@ -1107,7 +1124,8 @@ fn visit_occurrences(
             kind: node.kind().to_string(),
             name: name.to_string(),
             call,
-            uncertain: is_qualified(node, lang)
+            qualified,
+            uncertain: qualified
                 || is_inside_macro(node, lang)
                 || (type_like && node.kind() == "identifier"),
             receiver: call.then(|| call_receiver(node, src, lang)).flatten(),
@@ -1288,6 +1306,22 @@ fn is_qualified(node: Node, lang: Lang) -> bool {
                 if parent
                     .child_by_field_name("field")
                     .is_some_and(|field| same_range(field, current)) =>
+            {
+                return true;
+            }
+            // `Foo.Bar` as a type is a nested type name; `foo.Bar` as a value
+            // is a member expression. Only the right-hand name is qualified.
+            (Lang::TypeScript | Lang::Tsx, "nested_type_identifier")
+                if parent
+                    .child_by_field_name("name")
+                    .is_some_and(|name| same_range(name, current)) =>
+            {
+                return true;
+            }
+            (Lang::TypeScript | Lang::Tsx, "member_expression")
+                if parent
+                    .child_by_field_name("property")
+                    .is_some_and(|property| same_range(property, current)) =>
             {
                 return true;
             }

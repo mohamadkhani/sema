@@ -20,7 +20,9 @@ cross-file sentence in 0005 for TypeScript and Tsx only.
 A TypeScript or Tsx row is `exact` when **all** hold:
 
 1. The occurrence is a plain `identifier` or `type_identifier`, not a member
-   property, a qualified name, or a lowercase JSX intrinsic tag.
+   property, a nested type name such as `Foo.Bar`, or a lowercase JSX intrinsic
+   tag. A qualified spelling stays `guess` even when the spelled name matches
+   an import.
 2. One static `import` statement binds the spelled local name. A conflicting
    duplicate binding makes the row `guess`.
 3. The imported name is one of the target declaration's exports: a named
@@ -89,9 +91,13 @@ before its declaration:
 
 - `let`, `const`, a block-scoped local item, and a `for`/`catch` binding use the
   nearest enclosing block.
-- `var` and parameters use the nearest enclosing function.
+- `var` and parameters use the nearest enclosing function, including a `var`
+  in a `for-of` or `for-in` head.
 - A single untyped arrow parameter (`add => add + 1`) is a binding and is
   excluded from the rows.
+- `infer` names, mapped-type keys, and index-signature keys are bindings. Their
+  scope is the enclosing type alias, interface body, or file, which is
+  deliberately over-wide.
 - A lowercase JSX tag (`<div>`) is an intrinsic element, never a binding use.
 
 Scopes are deliberately over-wide when the grammar is awkward. An over-wide

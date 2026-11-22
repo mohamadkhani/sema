@@ -497,7 +497,9 @@ is not resolved.
 
 A row is `exact` only when one static import binds the spelled name, the import
 resolves to the target file, the imported name is one of the target's exports,
-including `default`, and no local binding shadows it. Renamed imports such as
+including `default`, and no local binding shadows it. A qualified spelling such
+as `Foo.Bar` stays `guess`: it names a property of `Foo`, not the imported
+`Bar`. Renamed imports such as
 `import { add as plus }` and consumers of `export { add as sum }` are followed.
 The prefilter parses a file that contains `import` even when it does not spell
 the declaration name, so those aliases are not dropped. These cases stay
@@ -508,9 +510,11 @@ resolution. A missing or unparsable tsconfig applies only to importers under
 it, without an error.
 
 Shadowing follows TypeScript scope: `let`, `const`, and block-local items cover
-their block; `var` and parameters cover their function; all are visible through
-the whole scope, including before the declaration. A single untyped arrow
-parameter (`add => add + 1`) is a binding and is not printed as a row. A
+their block; `var` and parameters cover their function, including a `var` in a
+`for-of` or `for-in` head; all are visible through the whole scope, including
+before the declaration. A single untyped arrow parameter (`add => add + 1`) is a
+binding and is not printed as a row. `infer` names, mapped-type keys, and
+index-signature keys are bindings with a deliberately over-wide scope. A
 lowercase JSX tag is an intrinsic element, not a reference.
 
 For JavaScript and Go, every reference is `guess`; the `!labels` line says so.

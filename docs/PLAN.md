@@ -175,7 +175,7 @@ previous one's acceptance criteria are met and recorded.
   are addressed as `Type.Method`.
 - One clean release build: 38.691 s before, 31.450 s after; binary 7,785,648 B
   before, 11,337,744 B after (+45.6%). Build time is a single noisy sample.
-- 235 integration tests pass; `clippy -D warnings` clean.
+- 238 integration tests pass; `clippy -D warnings` clean.
 
 Deliberately not done: `apply` and call graphs for JavaScript and Go, call
 graphs for TypeScript and Tsx, JSX support in `.js`, and grammars outside the
@@ -323,7 +323,7 @@ Acceptance, all met:
 - Follow-up (#10): invalid patterns name the construct and show valid shapes;
   a zero-match declaration pattern hints that modifiers are part of the
   pattern.
-- 173 integration tests passed at the time; the suite is 235 now.
+- 173 integration tests passed at the time; the suite is 238 now.
   `clippy -D warnings` clean.
 
 Explicit non-goal, still open: no cross-file type resolution beyond local
@@ -394,7 +394,7 @@ revisit the index only if a measured query is too slow.
 
 ```sh
 just lint    # cargo fmt --check + clippy -D warnings
-just test    # 235 integration tests
+just test    # 238 integration tests
 just dev-install
 ```
 

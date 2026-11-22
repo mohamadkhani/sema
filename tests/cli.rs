@@ -5498,6 +5498,99 @@ fn refs_tsx_ignores_intrinsic_jsx_tags() {
 }
 
 #[test]
+fn refs_typescript_qualified_type_names_are_guess() {
+    let dir = TempDir::new("refs-ts-qualified-type");
+    dir.write("tsconfig.json", "{}\n");
+    let target = dir.write("lib/bar.ts", "export interface Bar { x: number; }\n");
+    dir.write("foo.ts", "export interface Bar { y: string; }\n");
+    dir.write(
+        "use.ts",
+        "import { Bar } from \"./lib/bar\";\nimport * as Foo from \"./foo\";\nexport type T = Foo.Bar;\nexport const keep: Bar = { x: 1 };\n",
+    );
+
+    let run = refs_run(&refs_target(&target, "Bar"), &dir.path);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows = refs_rows(&run.stdout);
+    assert_eq!(rows.len(), 2, "{}", run.stdout);
+    let qualified = rows
+        .iter()
+        .find(|row| row.contains("use.ts::T:"))
+        .expect("the qualified type row");
+    assert!(
+        qualified.ends_with(" guess"),
+        "Foo.Bar is not the imported Bar:\n{}",
+        run.stdout
+    );
+    let plain = rows
+        .iter()
+        .find(|row| row.contains("use.ts::keep:"))
+        .expect("the direct type row");
+    assert!(plain.ends_with(" exact"), "{}", run.stdout);
+}
+
+#[test]
+fn refs_typescript_var_in_a_for_head_shadows_the_function() {
+    let dir = TempDir::new("refs-ts-for-head-var");
+    dir.write("tsconfig.json", "{}\n");
+    let target = dir.write(
+        "lib/math.ts",
+        "export function add(a: number, b: number): number { return a + b; }\n",
+    );
+    dir.write(
+        "use.ts",
+        "import { add } from \"./lib/math\";\nexport function of(xs: any[]) {\n  for (var add of xs) {}\n  return add(1, 2);\n}\nexport function inn(obj: any) {\n  for (var add in obj) {}\n  return add(1, 2);\n}\n",
+    );
+
+    let run = refs_run(&refs_target(&target, "add"), &dir.path);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows = refs_rows(&run.stdout);
+    assert_eq!(rows.len(), 2, "{}", run.stdout);
+    assert!(
+        rows.iter().all(|row| row.ends_with(" guess")),
+        "a for-head var shadows for the whole function:\n{}",
+        run.stdout
+    );
+}
+
+#[test]
+fn refs_typescript_infer_mapped_and_index_names_are_bindings() {
+    let dir = TempDir::new("refs-ts-type-bindings");
+    dir.write("tsconfig.json", "{}\n");
+    let target = dir.write("lib/math.ts", "export interface add { value: number; }\n");
+    dir.write(
+        "use.ts",
+        "import { add } from \"./lib/math\";\ntype T<X> = X extends infer add ? add : never;\ntype M<T> = { [add in keyof T]: add };\ninterface I { [add: string]: number; }\nexport const keep: add = { value: 1 };\n",
+    );
+
+    let run = refs_run(&refs_target(&target, "add"), &dir.path);
+
+    assert_eq!(run.code, 0, "{}", run.stderr);
+    let rows = refs_rows(&run.stdout);
+    assert_eq!(rows.len(), 3, "{}", run.stdout);
+    assert_eq!(refs_count(&rows, " exact"), 1, "{}", run.stdout);
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("use.ts::T:") && row.ends_with(" guess")),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("use.ts::M:") && row.ends_with(" guess")),
+        "{}",
+        run.stdout
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.contains("use.ts::keep:") && row.ends_with(" exact")),
+        "{}",
+        run.stdout
+    );
+}
+
+#[test]
 fn refs_typescript_returns_labelled_guess_rows() {
     let run = codec(&["refs", "fixtures/Point.ts::Point.x", "--root", "fixtures"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
