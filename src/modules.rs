@@ -19,6 +19,7 @@ use std::rc::Rc;
 use serde_json::Value;
 use tree_sitter::Node;
 
+use crate::revision::{Kind, Revision};
 use crate::source::Source;
 use crate::tree::Entry;
 
@@ -69,10 +70,11 @@ pub struct ModuleGraph {
     target: PathBuf,
     exports: Exports,
     configs: RefCell<HashMap<PathBuf, Option<Rc<TsConfig>>>>,
+    revision: Option<Revision>,
 }
 
 impl ModuleGraph {
-    pub fn new(target: &Source, entry: &Entry) -> Option<Self> {
+    pub fn new(target: &Source, entry: &Entry, revision: Option<&Revision>) -> Option<Self> {
         let exports = exports_of(target, entry);
         if exports.is_empty() {
             return None;
@@ -81,6 +83,7 @@ impl ModuleGraph {
             target: target.path.clone(),
             exports,
             configs: RefCell::new(HashMap::new()),
+            revision: revision.cloned(),
         })
     }
 
@@ -96,17 +99,24 @@ impl ModuleGraph {
             return false;
         }
         self.config(importer)
-            .and_then(|config| config.resolve(importer, &import.source))
-            .is_some_and(|resolved| same_file(&resolved, &self.target))
+            .and_then(|config| config.resolve(importer, &import.source, self.revision.as_ref()))
+            .is_some_and(|resolved| same_file(&resolved, &self.target, self.revision.as_ref()))
     }
 
     fn config(&self, importer: &Path) -> Option<Rc<TsConfig>> {
         let directory = importer.parent()?;
-        let key = fs::canonicalize(directory).unwrap_or_else(|_| directory.to_path_buf());
+        // A revision path is not necessarily on disk, so canonicalizing it
+        // would consult the working tree and could key distinct revisions
+        // through the same link. The display path is already a stable key.
+        let key = if self.revision.is_some() {
+            directory.to_path_buf()
+        } else {
+            fs::canonicalize(directory).unwrap_or_else(|_| directory.to_path_buf())
+        };
         if let Some(cached) = self.configs.borrow().get(&key) {
             return cached.clone();
         }
-        let config = TsConfig::nearest(&key).map(Rc::new);
+        let config = TsConfig::nearest(&key, self.revision.as_ref()).map(Rc::new);
         self.configs.borrow_mut().insert(key, config.clone());
         config
     }
@@ -315,16 +325,16 @@ struct TsConfig {
 }
 
 impl TsConfig {
-    fn nearest(start: &Path) -> Option<Self> {
-        let mut directory = if start.is_dir() {
+    fn nearest(start: &Path, revision: Option<&Revision>) -> Option<Self> {
+        let mut directory = if is_dir(start, revision) {
             start.to_path_buf()
         } else {
             start.parent()?.to_path_buf()
         };
         loop {
             let candidate = directory.join("tsconfig.json");
-            if candidate.is_file() {
-                return Self::load(&candidate, 0);
+            if is_file(&candidate, revision) {
+                return Self::load(&candidate, 0, revision);
             }
             if !directory.pop() {
                 return None;
@@ -332,11 +342,11 @@ impl TsConfig {
         }
     }
 
-    fn load(path: &Path, depth: usize) -> Option<Self> {
+    fn load(path: &Path, depth: usize, revision: Option<&Revision>) -> Option<Self> {
         if depth > 8 {
             return None;
         }
-        let text = fs::read_to_string(path).ok()?;
+        let text = read_text(path, revision)?;
         let value = parse_jsonc(&text)?;
         let directory = path.parent()?.to_path_buf();
         let options = value.get("compilerOptions");
@@ -344,8 +354,8 @@ impl TsConfig {
         let parent = value
             .get("extends")
             .and_then(Value::as_str)
-            .and_then(|specifier| extend_path(specifier, &directory))
-            .and_then(|parent| Self::load(&parent, depth + 1));
+            .and_then(|specifier| extend_path(specifier, &directory, revision))
+            .and_then(|parent| Self::load(&parent, depth + 1, revision));
 
         let base_url = options
             .and_then(|options| options.get("baseUrl"))
@@ -383,9 +393,14 @@ impl TsConfig {
         Some(Self { base_url, paths })
     }
 
-    fn resolve(&self, importer: &Path, specifier: &str) -> Option<PathBuf> {
+    fn resolve(
+        &self,
+        importer: &Path,
+        specifier: &str,
+        revision: Option<&Revision>,
+    ) -> Option<PathBuf> {
         if specifier.starts_with('.') {
-            return resolve_file(&importer.parent()?.join(specifier));
+            return resolve_file(&importer.parent()?.join(specifier), revision);
         }
         if specifier.starts_with('/') {
             return None;
@@ -398,7 +413,7 @@ impl TsConfig {
             let capture = path_match(pattern, specifier).expect("the pattern matched");
             for target in targets {
                 let candidate = substitute(target, &capture);
-                if let Some(found) = resolve_file(&candidate) {
+                if let Some(found) = resolve_file(&candidate, revision) {
                     return Some(found);
                 }
             }
@@ -407,7 +422,7 @@ impl TsConfig {
 
         self.base_url
             .as_ref()
-            .and_then(|base_url| resolve_file(&base_url.join(specifier)))
+            .and_then(|base_url| resolve_file(&base_url.join(specifier), revision))
     }
 
     fn best_path(&self, specifier: &str) -> Option<&(String, Vec<PathBuf>)> {
@@ -445,7 +460,7 @@ impl TsConfig {
     }
 }
 
-fn extend_path(specifier: &str, directory: &Path) -> Option<PathBuf> {
+fn extend_path(specifier: &str, directory: &Path, revision: Option<&Revision>) -> Option<PathBuf> {
     if !specifier.starts_with('.') && !Path::new(specifier).is_absolute() {
         // Package-provided configs (`@tsconfig/...`) are outside this slice.
         return None;
@@ -455,19 +470,19 @@ fn extend_path(specifier: &str, directory: &Path) -> Option<PathBuf> {
     } else {
         directory.join(specifier)
     };
-    if base.is_file() {
+    if is_file(&base, revision) {
         return Some(base);
     }
     if base.extension().is_none() {
         let mut with_json = base.as_os_str().to_owned();
         with_json.push(".json");
         let with_json = PathBuf::from(with_json);
-        if with_json.is_file() {
+        if is_file(&with_json, revision) {
             return Some(with_json);
         }
     }
     let nested = base.join("tsconfig.json");
-    nested.is_file().then_some(nested)
+    is_file(&nested, revision).then_some(nested)
 }
 
 fn path_match(pattern: &str, specifier: &str) -> Option<String> {
@@ -496,21 +511,21 @@ fn substitute(target: &Path, capture: &str) -> PathBuf {
 
 /// Resolve one path against the TypeScript suffixes. The first existing
 /// candidate wins, matching the compiler's file-before-directory order.
-fn resolve_file(base: &Path) -> Option<PathBuf> {
-    if base.is_file() {
+fn resolve_file(base: &Path, revision: Option<&Revision>) -> Option<PathBuf> {
+    if is_file(base, revision) {
         return Some(base.to_path_buf());
     }
     if base.extension().is_none() {
         for extension in ["ts", "tsx", "mts", "cts", "d.ts"] {
             let candidate = with_extension(base, extension);
-            if candidate.is_file() {
+            if is_file(&candidate, revision) {
                 return Some(candidate);
             }
         }
     }
     for index in ["index.ts", "index.tsx", "index.mts", "index.cts"] {
         let candidate = base.join(index);
-        if candidate.is_file() {
+        if is_file(&candidate, revision) {
             return Some(candidate);
         }
     }
@@ -537,13 +552,37 @@ fn unquote(text: &str) -> String {
         .to_string()
 }
 
-fn same_file(a: &Path, b: &Path) -> bool {
+fn same_file(a: &Path, b: &Path, revision: Option<&Revision>) -> bool {
     if a == b {
         return true;
     }
-    match (fs::canonicalize(a), fs::canonicalize(b)) {
-        (Ok(a), Ok(b)) => a == b,
-        _ => false,
+    match revision {
+        Some(revision) => revision.same_file(a, b),
+        None => match (fs::canonicalize(a), fs::canonicalize(b)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        },
+    }
+}
+
+fn is_file(path: &Path, revision: Option<&Revision>) -> bool {
+    match revision {
+        Some(revision) => revision.kind(path) == Some(Kind::File),
+        None => path.is_file(),
+    }
+}
+
+fn is_dir(path: &Path, revision: Option<&Revision>) -> bool {
+    match revision {
+        Some(revision) => revision.kind(path) == Some(Kind::Dir),
+        None => path.is_dir(),
+    }
+}
+
+fn read_text(path: &Path, revision: Option<&Revision>) -> Option<String> {
+    match revision {
+        Some(revision) => revision.read(path).ok(),
+        None => fs::read_to_string(path).ok(),
     }
 }
 

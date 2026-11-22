@@ -11,6 +11,7 @@ mod modules;
 mod outline;
 mod project;
 mod refs;
+mod revision;
 mod show;
 mod source;
 mod tree;
@@ -64,6 +65,9 @@ enum Cmd {
         /// Only these labels, comma separated: class,method,field,fn,impl,...
         #[arg(long, value_name = "LABELS")]
         kind: Option<String>,
+        /// Read the file at this git revision instead of the working tree.
+        #[arg(long, value_name = "REV")]
+        rev: Option<String>,
     },
 
     /// Print a project skeleton: files, directories, and sampled declarations.
@@ -77,6 +81,9 @@ enum Cmd {
         /// Only these labels, comma separated.
         #[arg(long, value_name = "LABELS")]
         kind: Option<String>,
+        /// Read the tree at this git revision instead of the working tree.
+        #[arg(long, value_name = "REV")]
+        rev: Option<String>,
     },
 
     /// Print one declaration by handle.
@@ -93,6 +100,9 @@ enum Cmd {
         /// Extra lines of surrounding context.
         #[arg(long, default_value_t = 0, value_name = "N")]
         context: usize,
+        /// Read the file at this git revision instead of the working tree.
+        #[arg(long, value_name = "REV")]
+        rev: Option<String>,
     },
 
     /// Search for a structural pattern.
@@ -108,6 +118,9 @@ enum Cmd {
         /// Stop after N matches.
         #[arg(long, value_name = "N")]
         limit: Option<usize>,
+        /// Search the files at this git revision instead of the working tree.
+        #[arg(long, value_name = "REV")]
+        rev: Option<String>,
     },
 
     /// List reference sites for a declaration, labelled exact or guess.
@@ -117,6 +130,9 @@ enum Cmd {
         /// Directory or file to search.
         #[arg(long, default_value = ".", value_name = "PATH")]
         root: PathBuf,
+        /// Read the tree at this git revision instead of the working tree.
+        #[arg(long, value_name = "REV")]
+        rev: Option<String>,
     },
 
     /// List call sites that call a declaration, following callers up to --depth hops.
@@ -179,6 +195,9 @@ enum Cmd {
         /// Run the configured check after writing and roll back on errors.
         #[arg(long)]
         verify: bool,
+        /// Rejected: `apply` edits the working tree only.
+        #[arg(long, value_name = "REV")]
+        rev: Option<String>,
     },
 }
 
@@ -186,10 +205,19 @@ fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.cmd {
         Cmd::Langs => run_langs(cli.pretty),
-        Cmd::Outline { path, depth, kind } => {
-            outline::run(&path, depth, kind.as_deref(), cli.pretty)
-        }
-        Cmd::Tree { path, depth, kind } => {
+        Cmd::Outline {
+            path,
+            depth,
+            kind,
+            rev,
+        } => revision::Revision::optional(rev.as_deref())
+            .and_then(|rev| outline::run(&path, depth, kind.as_deref(), cli.pretty, rev.as_ref())),
+        Cmd::Tree {
+            path,
+            depth,
+            kind,
+            rev,
+        } => revision::Revision::optional(rev.as_deref()).and_then(|rev| {
             let kinds = kind.as_deref().map(|k| {
                 k.split(',')
                     .map(str::trim)
@@ -201,21 +229,34 @@ fn main() -> ExitCode {
                 kinds,
                 pretty: cli.pretty,
             };
-            project::run(&path, &options)
-        }
+            project::run(&path, &options, rev.as_ref())
+        }),
         Cmd::Show {
             target,
             file,
             sig,
             context,
-        } => show::run(&target, file.as_deref(), sig, context, cli.pretty),
+            rev,
+        } => revision::Revision::optional(rev.as_deref()).and_then(|rev| {
+            show::run(
+                &target,
+                file.as_deref(),
+                sig,
+                context,
+                cli.pretty,
+                rev.as_ref(),
+            )
+        }),
         Cmd::Find {
             pattern,
             in_path,
             lang,
             limit,
-        } => find::run(&pattern, &in_path, lang, limit, cli.pretty),
-        Cmd::Refs { target, root } => refs::run(&target, &root),
+            rev,
+        } => revision::Revision::optional(rev.as_deref())
+            .and_then(|rev| find::run(&pattern, &in_path, lang, limit, cli.pretty, rev.as_ref())),
+        Cmd::Refs { target, root, rev } => revision::Revision::optional(rev.as_deref())
+            .and_then(|rev| refs::run(&target, &root, rev.as_ref())),
         Cmd::Callers {
             target,
             depth,
@@ -234,7 +275,8 @@ fn main() -> ExitCode {
             dry_run,
             no_fmt,
             verify,
-        } => apply::run(&path, dry_run, no_fmt, verify),
+            rev,
+        } => apply::run(&path, dry_run, no_fmt, verify, rev.as_deref()),
     };
 
     match result {

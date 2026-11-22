@@ -9,6 +9,7 @@ use rayon::prelude::*;
 
 use crate::fail::{Failure, Result};
 use crate::lang::Lang;
+use crate::revision::{Kind, Revision};
 use crate::source::Source;
 use crate::tree::{self, Entry};
 
@@ -21,26 +22,41 @@ pub struct Options<'a> {
     pub pretty: bool,
 }
 
-pub fn run(root: &Path, opts: &Options) -> Result<()> {
-    let single = root.is_file();
-    if !single && !root.is_dir() {
-        return Err(Failure::not_found(format!(
-            "no such path: {}",
-            root.display()
-        )));
+pub fn run(root: &Path, opts: &Options, revision: Option<&Revision>) -> Result<()> {
+    let kind = match revision {
+        Some(revision) => revision.kind(root),
+        None => {
+            if root.is_file() {
+                Some(Kind::File)
+            } else if root.is_dir() {
+                Some(Kind::Dir)
+            } else {
+                None
+            }
+        }
+    };
+    let single = kind == Some(Kind::File);
+    if kind.is_none() {
+        return Err(match revision {
+            Some(revision) => revision.missing(root),
+            None => Failure::not_found(format!("no such path: {}", root.display())),
+        });
     }
 
     let paths: Vec<PathBuf> = if single {
         vec![root.to_path_buf()]
     } else {
-        collect_paths(root)
+        match revision {
+            Some(revision) => revision.list_files(root)?,
+            None => collect_paths(root),
+        }
     };
 
     // Parsing dominates the cost, and files are independent.
     let rows: Vec<(PathBuf, Vec<Entry>, usize, usize)> = paths
         .par_iter()
         .filter_map(|path| {
-            let src = Source::load(path).ok()?;
+            let src = Source::load_at(path, revision).ok()?;
             let errors = src.error_count();
             let mut shown = Vec::new();
             let mut count = 0;

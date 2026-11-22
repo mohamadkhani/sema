@@ -53,6 +53,24 @@ codec find 'self.$M($$$A)' --in src --limit 20
 - `find` exits 0 on zero matches. Read `!errors`, `!skipped`, and
   `!truncated` footers instead of assuming a clean scan.
 
+### Revisions
+
+Read commands (`outline`, `show`, `find`, `tree`, `refs`) accept `--rev REV`,
+where REV is any commit-ish expression `git rev-parse` accepts. Revision mode
+is read-only: it reads blobs through git, never checks out, and never touches
+the working tree or index. The default is the working tree. A tracked symlink
+is not parsed as source; pass its target path instead.
+
+```sh
+codec show --rev origin/main 'src/main.rs::main'
+codec find --rev HEAD~1 'main' --in src
+```
+
+For older codec versions without `--rev`, use a temporary worktree at that
+revision (`git worktree add --detach /tmp/opencode/pr-<n> <rev>`), run codec
+there, then remove it. For a single historical answer, `git grep <rev>` or
+`git show <rev>:<path>` is fine.
+
 ### Handles
 
 | Form | Meaning |

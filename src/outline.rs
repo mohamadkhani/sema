@@ -1,11 +1,18 @@
 use std::path::Path;
 
 use crate::fail::Result;
+use crate::revision::Revision;
 use crate::source::Source;
 use crate::tree;
 
-pub fn run(path: &Path, depth: Option<usize>, kinds: Option<&str>, pretty: bool) -> Result<()> {
-    let src = Source::load(path)?;
+pub fn run(
+    path: &Path,
+    depth: Option<usize>,
+    kinds: Option<&str>,
+    pretty: bool,
+    revision: Option<&Revision>,
+) -> Result<()> {
+    let src = Source::load_at(path, revision)?;
     let filter: Option<Vec<&str>> = kinds.map(|k| {
         k.split(',')
             .map(str::trim)

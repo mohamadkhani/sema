@@ -43,18 +43,26 @@ Commands implemented today:
 
 ```
 codec langs
-codec outline <file> [--depth N] [--kind k1,k2]
-codec tree [PATH] [--depth N] [--kind k1,k2]
-codec show <file>::<symbol>[:LINE] [--sig] [--context N]
-codec show --in <file> <symbol> [--sig] [--context N]
-codec find '<pattern>' [--in PATH] [--lang java|rust|typescript|tsx|javascript|go] [--limit N]
+codec outline <file> [--depth N] [--kind k1,k2] [--rev REV]
+codec tree [PATH] [--depth N] [--kind k1,k2] [--rev REV]
+codec show <file>::<symbol>[:LINE] [--sig] [--context N] [--rev REV]
+codec show --in <file> <symbol> [--sig] [--context N] [--rev REV]
+codec find '<pattern>' [--in PATH] [--lang java|rust|typescript|tsx|javascript|go] [--limit N] [--rev REV]
 codec apply [FILE] [--dry-run] [--verify] [--no-fmt]
 codec check [--parse-only] <path...>
-codec refs <target> [--root PATH]
+codec refs <target> [--root PATH] [--rev REV]
 codec init [PATH] [--force]
 codec callers <target> [--depth N] [--root PATH]
 codec callees <target> [--depth N] [--root PATH]
 ```
+
+The read commands (`outline`, `show`, `find`, `tree`, `refs`) accept `--rev
+REV`, where REV is any commit-ish expression `git rev-parse` accepts. Revision
+mode reads blobs with `git cat-file` and file lists with `git ls-tree`; it never
+checks out, writes, or touches the working tree or index. A bare repository
+works too. Without `--rev` they read the working tree and do not require a git
+repository. `apply` rejects `--rev` with exit 2; `check`, `callers`, and
+`callees` do not take it.
 
 `refs`, `callers` and `callees` label every row `exact` or `guess`. For Java
 and Rust, `exact` requires a same-file, unqualified occurrence of a type or

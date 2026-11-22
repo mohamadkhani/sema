@@ -24,7 +24,7 @@ pub fn run_callers(target: &str, depth: usize, root: &Path, receiver: Option<&st
     if receiver.is_some_and(|name| name.trim().is_empty()) {
         return Err(Failure::usage("--receiver must not be empty"));
     }
-    let start = refs::resolve(target)?;
+    let start = refs::resolve(target, None)?;
     let lang = start.src.lang;
     require_calls(lang, "callers")?;
 
@@ -37,7 +37,7 @@ pub fn run_callers(target: &str, depth: usize, root: &Path, receiver: Option<&st
     queue.push_back((0, start));
 
     while let Some((hop, resolved)) = queue.pop_front() {
-        let (refs, scan) = refs::find_refs(&resolved, root)?;
+        let (refs, scan) = refs::find_refs(&resolved, root, None)?;
         stats.scanned += scan.scanned;
         stats.parsed += scan.parsed;
         stats.error_files.extend(scan.error_files);
@@ -138,12 +138,12 @@ fn group_receivers(rows: &[Row]) -> String {
 /// `codec callees <target> [--depth N] [--root PATH]`.
 pub fn run_callees(target: &str, depth: usize, root: &Path) -> Result<()> {
     check_depth(depth)?;
-    let start = refs::resolve(target)?;
+    let start = refs::resolve(target, None)?;
     let lang = start.src.lang;
     require_calls(lang, "callees")?;
     // The root still validates the same way as `refs`. Callees run on the
     // target's own file, so the scan count is that file, not the root's size.
-    refs::target_paths(lang, root)?;
+    refs::target_paths(lang, root, None)?;
     let mut stats = Stats {
         scanned: 1,
         ..Stats::default()
