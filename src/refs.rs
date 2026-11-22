@@ -47,7 +47,8 @@ use tree_sitter::Node;
 
 use crate::fail::{Failure, PARSE, Result, USAGE};
 use crate::handle;
-use crate::lang::Lang;
+use crate::lang::{ExactRule, Lang};
+use crate::modules::{self, ModuleGraph};
 use crate::project::collect_paths;
 use crate::source::Source;
 use crate::tree::{Entry, squash};
@@ -288,6 +289,14 @@ pub fn find_refs(target: &Resolved, root: &Path) -> Result<(Vec<Ref>, Stats)> {
     let name = last_segment(&target.entry.sym);
     let profile = lang.refs_profile();
     let allowed = allowed_kinds(profile, target.entry.label);
+    // The module step is a real lookup through the target's tsconfig. When the
+    // config is missing or unparsable this stays `None` and every row is
+    // `guess`, which is the pre-#23 behaviour.
+    let module = if profile.exact == ExactRule::Module {
+        ModuleGraph::new(&target.src, &target.entry)
+    } else {
+        None
+    };
 
     let mut stats = Stats::default();
     let mut refs = Vec::new();
@@ -301,11 +310,30 @@ pub fn find_refs(target: &Resolved, root: &Path) -> Result<(Vec<Ref>, Stats)> {
             stats.skipped_files.insert(path.clone());
             continue;
         };
-        if !text.contains(name) {
-            continue;
-        }
 
-        let src = Source::parse(path, text)?;
+        let src = if text.contains(name) {
+            Source::parse(path, text)?
+        } else {
+            // A renamed import or a renamed export can use the target without
+            // spelling its declaration name. Parse files with an import and
+            // keep only those whose import resolves to the target.
+            let Some(module) = &module else {
+                continue;
+            };
+            if !text.contains("import") {
+                continue;
+            }
+            let candidate = Source::parse(path, text)?;
+            let imported = modules::import_bindings(&candidate).iter().any(|import| {
+                import.imported != "*"
+                    && module.exports(&import.imported)
+                    && module.resolves(path, import)
+            });
+            if !imported {
+                continue;
+            }
+            candidate
+        };
         stats.parsed += 1;
         if src.error_count() > 0 {
             stats.error_files.insert(path.clone());
@@ -316,36 +344,68 @@ pub fn find_refs(target: &Resolved, root: &Path) -> Result<(Vec<Ref>, Stats)> {
             .into_iter()
             .map(|(entry, _)| entry)
             .collect();
-        let facts = profile.exact.then(|| file_facts(&src, name));
-        let same_file = profile.exact && same_file(path, &target.src.path);
+        let same_file = profile.exact == ExactRule::SameFile && same_file(path, &target.src.path);
+        let imports = module
+            .as_ref()
+            .map(|_| modules::import_bindings(&src))
+            .unwrap_or_default();
 
-        for occurrence in occurrences(&src, name, allowed, is_type_like(target.entry.label)) {
-            // A binding site (`let helper`, a parameter, a type parameter) is a
-            // declaration, not a use. Listing it would invent a reference.
-            if facts
-                .as_ref()
-                .is_some_and(|facts| facts.is_binding(occurrence.start, occurrence.end))
-            {
-                continue;
+        // An import can rename the binding (`import { add as plus }`). Every
+        // local name that binds one of the target's exports is a candidate
+        // spelling, not only the declaration's own name.
+        let mut needs = vec![name.to_string()];
+        if let Some(module) = &module {
+            for import in &imports {
+                if import.local != name
+                    && import.imported != "*"
+                    && module.exports(&import.imported)
+                {
+                    needs.push(import.local.clone());
+                }
             }
-            let uncertain = occurrence.uncertain;
-            let enclosing = enclosing_entry(&decls, occurrence.start).cloned();
-            let exact = same_file
-                && facts.as_ref().is_some_and(|facts| {
-                    facts.is_exact(&target.entry, occurrence.start, uncertain)
+        }
+        needs.sort();
+        needs.dedup();
+
+        for need in &needs {
+            let facts = (profile.exact != ExactRule::None).then(|| file_facts(&src, need));
+            for occurrence in occurrences(&src, need, allowed, is_type_like(target.entry.label)) {
+                // A binding site (`let helper`, a parameter, a type parameter)
+                // is a declaration, not a use. Listing it would invent a
+                // reference.
+                if facts
+                    .as_ref()
+                    .is_some_and(|facts| facts.is_binding(occurrence.start, occurrence.end))
+                {
+                    continue;
+                }
+                let uncertain = occurrence.uncertain;
+                let enclosing = enclosing_entry(&decls, occurrence.start).cloned();
+                let exact = match profile.exact {
+                    ExactRule::SameFile => {
+                        same_file
+                            && facts.as_ref().is_some_and(|facts| {
+                                facts.is_exact(&target.entry, occurrence.start, uncertain)
+                            })
+                    }
+                    ExactRule::Module => module.as_ref().is_some_and(|module| {
+                        import_resolves(module, path, need, &imports, &occurrence, facts.as_ref())
+                    }),
+                    ExactRule::None => false,
+                };
+                refs.push(Ref {
+                    path: path.clone(),
+                    start: occurrence.start,
+                    end: occurrence.end,
+                    line: occurrence.line,
+                    enclosing,
+                    label: if exact { Label::Exact } else { Label::Guess },
+                    call: occurrence.call,
+                    uncertain,
+                    name: occurrence.name,
+                    receiver: occurrence.receiver,
                 });
-            refs.push(Ref {
-                path: path.clone(),
-                start: occurrence.start,
-                end: occurrence.end,
-                line: occurrence.line,
-                enclosing,
-                label: if exact { Label::Exact } else { Label::Guess },
-                call: occurrence.call,
-                uncertain,
-                name: name.to_string(),
-                receiver: occurrence.receiver,
-            });
+            }
         }
     }
 
@@ -358,6 +418,36 @@ pub fn find_refs(target: &Resolved, root: &Path) -> Result<(Vec<Ref>, Stats)> {
     );
 
     Ok((refs, stats))
+}
+
+/// A TypeScript reference is exact only when a single static import binds the
+/// spelled name, the import resolves to the target file and exported name, the
+/// occurrence is a plain identifier (not a member or property), and no local
+/// binding shadows it.
+fn import_resolves(
+    module: &ModuleGraph,
+    importer: &Path,
+    name: &str,
+    imports: &[modules::Import],
+    occurrence: &Occurrence,
+    facts: Option<&FileFacts>,
+) -> bool {
+    if occurrence.qualified || !matches!(occurrence.kind.as_str(), "identifier" | "type_identifier")
+    {
+        return false;
+    }
+    if facts.is_some_and(|facts| facts.is_shadowed(occurrence.start)) {
+        return false;
+    }
+    let mut binding = imports.iter().filter(|import| import.local == name);
+    let Some(import) = binding.next() else {
+        return false;
+    };
+    if binding.next().is_some() {
+        // Conflicting imports: refuse to pick one.
+        return false;
+    }
+    module.resolves(importer, import)
 }
 
 /// Every call site inside one declaration's byte range in its own file, in
@@ -432,12 +522,24 @@ fn render(refs: &[Ref], stats: &Stats, lang: Lang, root: &Path) {
         Lang::Rust => {
             "exact only for same-file, unique, unshadowed types and top-level free functions; methods, fields, and cross-file sites are guess"
         }
+        Lang::TypeScript | Lang::Tsx => {
+            "exact only when a static import resolves to the target file and exported name; same-file uses, barrel and wildcard re-exports, dynamic imports, and aliases outside tsconfig are guess"
+        }
         _ => "every reference is guess; no resolution step is implemented for this language",
     };
     out.push_str(&format!("!labels ({}): {rule}\n", lang.name()));
-    out.push_str(
-        "!syntax-only: exact means one same-file, unqualified declaration with no shadowing or import; everything else is guess\n",
-    );
+    let syntax_only = match lang {
+        Lang::Java | Lang::Rust => {
+            "!syntax-only: exact means one same-file, unqualified declaration with no shadowing or import; everything else is guess\n"
+        }
+        Lang::TypeScript | Lang::Tsx => {
+            "!syntax-only: exact means one static import that resolves to the target file and exported name; no type checker runs, so local uses and unresolved imports are guess\n"
+        }
+        _ => {
+            "!syntax-only: no name resolution runs for this language; every row is a text match worth checking\n"
+        }
+    };
+    out.push_str(syntax_only);
     scan_markers(&mut out, stats, lang, root);
 
     print!("{out}");
@@ -544,8 +646,11 @@ impl FileFacts {
         if uncertain || !is_exact_target(target) || self.named != 1 || self.imported {
             return false;
         }
-        !self
-            .shadows
+        !self.is_shadowed(start)
+    }
+
+    fn is_shadowed(&self, start: usize) -> bool {
+        self.shadows
             .iter()
             .any(|shadow| (shadow.hoisted || shadow.start <= start) && shadow.reaches(start))
     }
@@ -578,6 +683,7 @@ fn file_facts(src: &Source, name: &str) -> FileFacts {
     let mut shadows = Vec::new();
     let mut bindings = Vec::new();
     let mut imported = false;
+    let is_ts = matches!(src.lang, Lang::TypeScript | Lang::Tsx);
     visit_all(src.tree.root_node(), &mut |node| {
         if is_import_node(node, src.lang) {
             if let Some(text) = node_text(node, src.bytes())
@@ -592,12 +698,21 @@ fn file_facts(src: &Source, name: &str) -> FileFacts {
             if node_text_range(src.bytes(), start, end) != Some(name) {
                 continue;
             }
-            let scope =
-                enclosing_entry(&decls, start).map(|entry| (entry.start_byte, entry.end_byte));
+            // TypeScript bindings are scoped by block or function and are
+            // visible through their whole scope, including before the
+            // declaration. A later `let`/`var` still shadows the name.
+            let (scope, hoisted) = if is_ts {
+                (Some(ts_shadow_scope(node, src)), true)
+            } else {
+                (
+                    enclosing_entry(&decls, start).map(|entry| (entry.start_byte, entry.end_byte)),
+                    false,
+                )
+            };
             shadows.push(Shadow {
                 start,
                 scope,
-                hoisted: false,
+                hoisted,
             });
         }
 
@@ -613,8 +728,11 @@ fn file_facts(src: &Source, name: &str) -> FileFacts {
         {
             let span = span(name_node);
             bindings.push(span);
-            let scope =
-                enclosing_entry(&decls, span.0).map(|entry| (entry.start_byte, entry.end_byte));
+            let scope = if is_ts {
+                Some(ts_shadow_scope(node, src))
+            } else {
+                enclosing_entry(&decls, span.0).map(|entry| (entry.start_byte, entry.end_byte))
+            };
             if node_text_range(src.bytes(), span.0, span.1) == Some(name) {
                 shadows.push(Shadow {
                     start: span.0,
@@ -652,8 +770,70 @@ fn is_local_item(node: Node, lang: Lang) -> bool {
                 | "interface_declaration"
                 | "enum_declaration"
                 | "record_declaration"
+        ) | (
+            Lang::TypeScript | Lang::Tsx,
+            "class_declaration"
+                | "abstract_class_declaration"
+                | "interface_declaration"
+                | "enum_declaration"
+                | "type_alias_declaration"
+                | "function_declaration"
+                | "generator_function_declaration"
         )
     )
+}
+
+/// A TypeScript binding is visible through its whole lexical scope, including
+/// before its text. `let`/`const` use the enclosing block, `var` and parameters
+/// use the enclosing function, and an unresolved ancestor falls back to the
+/// whole file. Over-wide scopes only turn an `exact` row into `guess`.
+fn ts_shadow_scope(node: Node, src: &Source) -> Span {
+    let function_scoped = match node.kind() {
+        "variable_declarator" => node
+            .parent()
+            .is_some_and(|parent| parent.kind() == "variable_declaration"),
+        // A for-of/for-in head drops the declaration wrapper: `var`, `let`,
+        // and `const` are anonymous children of `for_in_statement`.
+        "for_in_statement" => for_head_is_var(node),
+        "arrow_function" | "required_parameter" | "optional_parameter" | "type_parameter" => true,
+        _ => false,
+    };
+    let kinds: &[&str] = if function_scoped {
+        &[
+            "function_declaration",
+            "generator_function_declaration",
+            "function_expression",
+            "arrow_function",
+            "method_definition",
+        ]
+    } else {
+        &[
+            "statement_block",
+            "for_statement",
+            "for_in_statement",
+            "catch_clause",
+            "switch_body",
+            "class_body",
+            "interface_body",
+            "type_alias_declaration",
+            "program",
+        ]
+    };
+    let mut current = Some(node);
+    while let Some(scope) = current {
+        if kinds.contains(&scope.kind()) {
+            return (scope.start_byte(), scope.end_byte());
+        }
+        current = scope.parent();
+    }
+    let root = src.tree.root_node();
+    (root.start_byte(), root.end_byte())
+}
+
+fn for_head_is_var(node: Node) -> bool {
+    let mut cursor = node.walk();
+    node.children(&mut cursor)
+        .any(|child| child.kind() == "var")
 }
 
 fn is_glob_import(text: &str) -> bool {
@@ -728,6 +908,53 @@ fn binding_ranges(node: Node, lang: Lang) -> Vec<Span> {
             if let Some(parameters) = node.child_by_field_name("parameters") {
                 java_lambda_names(parameters, &mut out);
             }
+        }
+
+        (Lang::TypeScript | Lang::Tsx, "variable_declarator") => {
+            if let Some(name) = node.child_by_field_name("name") {
+                collect_names(name, &mut out);
+            }
+        }
+        (Lang::TypeScript | Lang::Tsx, "required_parameter" | "optional_parameter") => {
+            if let Some(pattern) = node.child_by_field_name("pattern") {
+                collect_names(pattern, &mut out);
+            }
+        }
+        // A single untyped arrow parameter is an `identifier`, not a
+        // `required_parameter`; without this arm it neither shadows nor gets
+        // excluded from the rows.
+        (Lang::TypeScript | Lang::Tsx, "arrow_function") => {
+            // An untyped single parameter has no wrapper node: the grammar
+            // spells it `parameter: (identifier)`, not `parameters`.
+            if let Some(parameter) = node
+                .child_by_field_name("parameter")
+                .or_else(|| node.child_by_field_name("parameters"))
+                && parameter.kind() == "identifier"
+            {
+                out.push(span(parameter));
+            }
+        }
+        (Lang::TypeScript | Lang::Tsx, "catch_clause") => {
+            if let Some(parameter) = node.child_by_field_name("parameter") {
+                collect_names(parameter, &mut out);
+            }
+        }
+        (Lang::TypeScript | Lang::Tsx, "for_in_statement" | "for_statement") => {
+            if let Some(left) = node.child_by_field_name("left") {
+                collect_names(left, &mut out);
+            }
+        }
+        (Lang::TypeScript | Lang::Tsx, "type_parameter") => {
+            name_or_first_identifier(node, &mut out);
+        }
+        // Conditional-type `infer` names and mapped-type keys are bindings.
+        // Neither has a `name` field, so take the first type identifier.
+        (Lang::TypeScript | Lang::Tsx, "infer_type" | "mapped_type_clause") => {
+            name_or_first_identifier(node, &mut out);
+        }
+        // An index signature's key is a parameter, not a reference row.
+        (Lang::TypeScript | Lang::Tsx, "index_signature") => {
+            name_or_first_identifier(node, &mut out);
         }
         _ => {}
     }
@@ -810,7 +1037,10 @@ fn collect_names(node: Node, out: &mut Vec<Span>) {
     }
     if matches!(
         node.kind(),
-        "identifier" | "field_identifier" | "shorthand_field_identifier"
+        "identifier"
+            | "field_identifier"
+            | "shorthand_field_identifier"
+            | "shorthand_property_identifier_pattern"
     ) {
         out.push(span(node));
         return;
@@ -839,7 +1069,13 @@ struct Occurrence {
     start: usize,
     end: usize,
     line: usize,
+    kind: String,
+    name: String,
     call: bool,
+    /// The occurrence is part of a qualified path. Kept separate from
+    /// `uncertain`: `uncertain` is true for every type-like identifier, while
+    /// this must reject only an actually qualified spelling.
+    qualified: bool,
     uncertain: bool,
     receiver: Option<String>,
 }
@@ -877,14 +1113,19 @@ fn visit_occurrences(
     if allowed.contains(&node.kind())
         && node_text(node, src) == Some(name)
         && !is_declaration_name(node, lang)
+        && !is_intrinsic_jsx_tag(node, src)
     {
         let call = is_call_position(node, lang);
+        let qualified = is_qualified(node, lang);
         out.push(Occurrence {
             start: node.start_byte(),
             end: node.end_byte(),
             line: node.start_position().row + 1,
+            kind: node.kind().to_string(),
+            name: name.to_string(),
             call,
-            uncertain: is_qualified(node, lang)
+            qualified,
+            uncertain: qualified
                 || is_inside_macro(node, lang)
                 || (type_like && node.kind() == "identifier"),
             receiver: call.then(|| call_receiver(node, src, lang)).flatten(),
@@ -921,6 +1162,25 @@ fn is_declaration_name(node: Node, lang: Lang) -> bool {
         && parent
             .parent()
             .is_some_and(|owner| owner.kind() == "field_declaration")
+}
+
+/// A lowercase JSX tag is an intrinsic element (`<div>`, `<my-widget>`), not a
+/// reference to a binding named `div`. Uppercase and member tags stay
+/// references.
+fn is_intrinsic_jsx_tag(node: Node, src: &[u8]) -> bool {
+    let Some(parent) = node.parent() else {
+        return false;
+    };
+    if !matches!(
+        parent.kind(),
+        "jsx_opening_element" | "jsx_closing_element" | "jsx_self_closing_element"
+    ) {
+        return false;
+    }
+    node.kind() == "identifier"
+        && node_text(node, src)
+            .and_then(|text| text.chars().next())
+            .is_some_and(|first| first.is_ascii_lowercase())
 }
 
 /// Innermost declaration whose byte range contains `start`.
@@ -1046,6 +1306,22 @@ fn is_qualified(node: Node, lang: Lang) -> bool {
                 if parent
                     .child_by_field_name("field")
                     .is_some_and(|field| same_range(field, current)) =>
+            {
+                return true;
+            }
+            // `Foo.Bar` as a type is a nested type name; `foo.Bar` as a value
+            // is a member expression. Only the right-hand name is qualified.
+            (Lang::TypeScript | Lang::Tsx, "nested_type_identifier")
+                if parent
+                    .child_by_field_name("name")
+                    .is_some_and(|name| same_range(name, current)) =>
+            {
+                return true;
+            }
+            (Lang::TypeScript | Lang::Tsx, "member_expression")
+                if parent
+                    .child_by_field_name("property")
+                    .is_some_and(|property| same_range(property, current)) =>
             {
                 return true;
             }

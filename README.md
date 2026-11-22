@@ -471,22 +471,56 @@ declaration itself, imports, attributes, and binding sites. `--root` defaults
 to `.`; only files of the target's language are scanned. A literal prefilter
 parses only files that contain the name: there is no index.
 
-`exact` is deliberately narrow: the site is in the same file, the target is a
-type or a top-level free Rust function, exactly one declaration in the file has
-that name, no local binding or import shadows it, and the site is not a member
-access, qualified path, attribute, or macro token. Everything else is `guess`.
-Methods, constructors, fields, and constants are always `guess`, because their
-receiver types are not resolved. The rule is per language and every run states
-it in a `!labels (<lang>)` line: Java types can be exact, while Java members and
-cross-file sites stay guess until a language server resolves dispatch (see
-[decision 0006](docs/decisions/0006-java-exact-labels.md)). The summary counts
-both labels; `!errors` and `!skipped` mark files whose references may be
-missing.
+`exact` is deliberately narrow. For Java and Rust the site is in the same file,
+the target is a type or a top-level free Rust function, exactly one declaration
+in the file has that name, no local binding or import shadows it, and the site
+is not a member access, qualified path, attribute, or macro token. Everything
+else is `guess`. Methods, constructors, fields, and constants are always
+`guess`, because their receiver types are not resolved. The rule is per language
+and every run states it in a `!labels (<lang>)` line: Java types can be exact,
+while Java members and cross-file sites stay guess until a language server
+resolves dispatch (see [decision
+0006](docs/decisions/0006-java-exact-labels.md)). The summary counts both
+labels; `!errors` and `!skipped` mark files whose references may be missing.
 
-For TypeScript, Tsx, JavaScript, and Go, every reference is `guess`; the
-`!labels` line says so. TypeScript and Tsx are separate grammars, so a `.ts`
-target does not see `.tsx` uses, and vice versa. Cross-language references are
-not scanned.
+TypeScript and Tsx add a real module-resolution step. Each importing file
+resolves against its own nearest `tsconfig.json`, cached by directory, so a
+monorepo's projects cannot borrow each other's aliases. codec reads `baseUrl`
+and `paths`, chooses exactly one `paths` entry (an exact key, otherwise the
+longest prefix before `*`, then the longest key), and resolves relative and
+alias specifiers to candidate files (`.ts`, `.tsx`, `.mts`, `.cts`, and
+`index.*`). A child config that declares `paths` replaces the inherited map; a
+child that omits it inherits the parent's. A chosen pattern whose targets do
+not exist fails rather than falling back to a less specific pattern. `extends`
+is followed only for relative or absolute file paths; package-based `extends`
+is not resolved.
+
+A row is `exact` only when one static import binds the spelled name, the import
+resolves to the target file, the imported name is one of the target's exports,
+including `default`, and no local binding shadows it. A qualified spelling such
+as `Foo.Bar` stays `guess`: it names a property of `Foo`, not the imported
+`Bar`. Renamed imports such as
+`import { add as plus }` and consumers of `export { add as sum }` are followed.
+The prefilter parses a file that contains `import` even when it does not spell
+the declaration name, so those aliases are not dropped. These cases stay
+`guess`: re-exports through an `index.ts` barrel, `export *`, dynamic
+`import()`, namespace imports (`import * as`), same-file uses without an import,
+non-tsconfig aliases, and specifiers that need `package.json` or `node_modules`
+resolution. A missing or unparsable tsconfig applies only to importers under
+it, without an error.
+
+Shadowing follows TypeScript scope: `let`, `const`, and block-local items cover
+their block; `var` and parameters cover their function, including a `var` in a
+`for-of` or `for-in` head; all are visible through the whole scope, including
+before the declaration. A single untyped arrow parameter (`add => add + 1`) is a
+binding and is not printed as a row. `infer` names, mapped-type keys, and
+index-signature keys are bindings with a deliberately over-wide scope. A
+lowercase JSX tag is an intrinsic element, not a reference.
+
+For JavaScript and Go, every reference is `guess`; the `!labels` line says so.
+Every language's `!syntax-only` line states the rule that language applied.
+TypeScript and Tsx are separate grammars, so a `.ts` target does not see `.tsx`
+uses, and vice versa. Cross-language references are not scanned.
 
 ### callers / callees
 
