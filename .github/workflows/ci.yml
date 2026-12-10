@@ -19,11 +19,11 @@ jobs:
       - name: checkout
         uses: actions/checkout@v7
 
+      - name: toolchain
+        run: rustup show
+
       - name: cache
         uses: Swatinem/rust-cache@v2
-
-      - name: rustfmt and clippy
-        run: rustup component add rustfmt clippy
 
       - name: fmt
         run: cargo fmt --check
