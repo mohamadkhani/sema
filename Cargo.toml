@@ -1,11 +1,11 @@
 [package]
-name = "codec"
+name = "sema"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.90"
-description = "Structural code navigation and editing for coding agents"
+description = "A code-native interface for AI agents: symbols, ranges, and verified edits"
 readme = "README.md"
-repository = "https://github.com/mohamadkhani/codec"
+repository = "https://github.com/mohamadkhani/sema"
 license = "MIT OR Apache-2.0"
 keywords = ["ast", "code-navigation", "refactoring", "cli", "agents"]
 categories = ["command-line-utilities", "development-tools"]

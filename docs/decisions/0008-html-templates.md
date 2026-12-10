@@ -1,12 +1,12 @@
 # 0008 — HTML templates are navigation-only, and Angular block structure is undecided
 
-Date: 2026-11-21. As of `codec@7c4a1ea`.
+Date: 2026-11-21. As of `sema@7c4a1ea`.
 Source: the HTML template request.
 
 ## Context
 
 An Angular screen is split between a TypeScript component and a `.html`
-template. `codec` parses the first and skips the second, so one UI change needs
+template. `sema` parses the first and skips the second, so one UI change needs
 a symbol query on one side and `rg` on the other. The request asked for a
 decision before code because a template is not a general-purpose language:
 bindings have their own scoping rules, and the useful addresses are elements,
@@ -21,7 +21,7 @@ grammar, and records the one part that does.
 
 1. **Templates are read-only.** If `.html` support ships, `apply` never rewrites
    a template. A template has no hash-pinned edit path, no formatter contract,
-   and no Angular expression parser. `codec langs` reports `inspect,find` with
+   and no Angular expression parser. `sema langs` reports `inspect,find` with
    no `apply`, no `refs`, and no `calls`.
 2. **The proposed slice is not implemented yet.** The bundled HTML grammar
    (tree-sitter-html through `ast-grep-language` 0.51.3) parses Angular control
@@ -128,7 +128,7 @@ navigation-only slice. None is chosen here.
 - Until an option is chosen, `.html` remains unmapped: `outline`, `tree`, and
   `find` skip it, and the agent skill says to use `rg` for templates.
 - If option 1 ships, README must state that Angular blocks are flattened and
-  that codec makes no Angular compiler checks.
+  that sema makes no Angular compiler checks.
 - If option 2 ships, the pre-pass needs its own fixtures for nested blocks,
   `@else`, braces inside strings, and `ng-template`; those fixtures are not
   covered by the HTML grammar's own tests.

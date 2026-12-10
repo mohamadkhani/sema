@@ -1,4 +1,4 @@
-//! `codec init`: write a starter `.codec.toml` for the languages under a path.
+//! `sema init`: write a starter `.sema.toml` for the languages under a path.
 //!
 //! Configuration is optional for every command except `check` and
 //! `apply --verify`; this command only removes the guesswork of writing the
@@ -17,7 +17,7 @@ use crate::lang::Lang;
 use crate::project::collect_paths;
 
 const HEADER: &str = "\
-# codec configuration.
+# sema configuration.
 #
 # Every other command works without this file. `check` and `apply --verify`
 # need a `check` command; `apply` uses `format` when present, otherwise its
@@ -69,7 +69,7 @@ pub fn run(path: &Path, force: bool) -> Result<()> {
         )));
     }
 
-    let config_path = root.join(".codec.toml");
+    let config_path = root.join(".sema.toml");
     if config_path.exists() && !force {
         return Err(Failure::new(
             USAGE,
@@ -181,7 +181,7 @@ pub fn run(path: &Path, force: bool) -> Result<()> {
 fn java_check(root: &Path, build: Option<&(PathBuf, BuildTool)>) -> (String, Vec<String>, String) {
     let Some((dir, tool)) = build else {
         return (
-            "javac -Xlint:all -d target/codec-check {file}".to_string(),
+            "javac -Xlint:all -d target/sema-check {file}".to_string(),
             vec![
                 "Guess: no Gradle or Maven build was found. javac on one file cannot see"
                     .to_string(),
@@ -238,7 +238,7 @@ fn java_check(root: &Path, build: Option<&(PathBuf, BuildTool)>) -> (String, Vec
 
 /// google-java-format reads a file, so a body is staged through a temp file;
 /// the formatted copy is the result.
-const GOOGLE_JAVA_FORMAT: &str = "t=\"${TMPDIR:-/tmp}/codec-format-$$.java\"; cat > \"$t\" && google-java-format \"$t\"; s=$?; rm -f \"$t\"; exit $s";
+const GOOGLE_JAVA_FORMAT: &str = "t=\"${TMPDIR:-/tmp}/sema-format-$$.java\"; cat > \"$t\" && google-java-format \"$t\"; s=$?; rm -f \"$t\"; exit $s";
 
 /// The Java `format` command and the comment above it: the project's own
 /// formatter when one is configured, clang-format only as a fallback.
@@ -277,7 +277,7 @@ fn java_format(root: &Path, build: Option<&(PathBuf, BuildTool)>) -> (String, Ve
             "cat".to_string(),
             vec![
                 "Guess: the build configures Spotless, which reformats in place and".to_string(),
-                "cannot run as codec's stdin/stdout `format`. `cat` passes the body".to_string(),
+                "cannot run as sema's stdin/stdout `format`. `cat` passes the body".to_string(),
                 "through unchanged, so `apply` never runs clang-format over".to_string(),
                 "Spotless-owned code. Format with the project's spotless task after".to_string(),
                 "`apply`, or use `apply --no-fmt`.".to_string(),
@@ -297,7 +297,7 @@ fn java_format(root: &Path, build: Option<&(PathBuf, BuildTool)>) -> (String, Ve
         vec![
             "Guess: no project formatter was found, so this falls back to clang-format"
                 .to_string(),
-            "with codec's built-in 4-space Java style. Replace it with the project's"
+            "with sema's built-in 4-space Java style. Replace it with the project's"
                 .to_string(),
             "formatter if there is one: a fallback rewrite will not match it.".to_string(),
         ],

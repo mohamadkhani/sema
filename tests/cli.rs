@@ -11,12 +11,12 @@ struct Run {
     stderr: String,
 }
 
-fn codec(args: &[&str]) -> Run {
-    let out = Command::new(env!("CARGO_BIN_EXE_codec"))
+fn sema(args: &[&str]) -> Run {
+    let out = Command::new(env!("CARGO_BIN_EXE_sema"))
         .args(args)
         .current_dir(ROOT)
         .output()
-        .expect("failed to run codec");
+        .expect("failed to run sema");
     Run {
         code: out.status.code().expect("killed by signal"),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -24,14 +24,14 @@ fn codec(args: &[&str]) -> Run {
     }
 }
 
-/// Same as `codec`, with a transaction piped to stdin.
-fn codec_stdin(args: &[&str], yaml: &str) -> Run {
-    codec_stdin_with(args, yaml, None)
+/// Same as `sema`, with a transaction piped to stdin.
+fn sema_stdin(args: &[&str], yaml: &str) -> Run {
+    sema_stdin_with(args, yaml, None)
 }
 
-/// Same as `codec_stdin`, with PATH replaced so formatter lookup can fail.
-fn codec_stdin_with(args: &[&str], yaml: &str, path_var: Option<&str>) -> Run {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_codec"));
+/// Same as `sema_stdin`, with PATH replaced so formatter lookup can fail.
+fn sema_stdin_with(args: &[&str], yaml: &str, path_var: Option<&str>) -> Run {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_sema"));
     command
         .args(args)
         .current_dir(ROOT)
@@ -41,14 +41,14 @@ fn codec_stdin_with(args: &[&str], yaml: &str, path_var: Option<&str>) -> Run {
     if let Some(path) = path_var {
         command.env("PATH", path);
     }
-    let mut child = command.spawn().expect("failed to run codec");
+    let mut child = command.spawn().expect("failed to run sema");
     child
         .stdin
         .as_mut()
         .expect("stdin piped")
         .write_all(yaml.as_bytes())
         .expect("write transaction");
-    let out = child.wait_with_output().expect("codec output");
+    let out = child.wait_with_output().expect("sema output");
     Run {
         code: out.status.code().expect("killed by signal"),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -56,23 +56,23 @@ fn codec_stdin_with(args: &[&str], yaml: &str, path_var: Option<&str>) -> Run {
     }
 }
 
-/// Same as `codec_stdin`, with a chosen working directory.
-fn codec_stdin_cwd(args: &[&str], yaml: &str, cwd: &Path) -> Run {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_codec"))
+/// Same as `sema_stdin`, with a chosen working directory.
+fn sema_stdin_cwd(args: &[&str], yaml: &str, cwd: &Path) -> Run {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_sema"))
         .args(args)
         .current_dir(cwd)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("failed to run codec");
+        .expect("failed to run sema");
     child
         .stdin
         .as_mut()
         .expect("stdin piped")
         .write_all(yaml.as_bytes())
         .expect("write transaction");
-    let out = child.wait_with_output().expect("codec output");
+    let out = child.wait_with_output().expect("sema output");
     Run {
         code: out.status.code().expect("killed by signal"),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -80,14 +80,14 @@ fn codec_stdin_cwd(args: &[&str], yaml: &str, cwd: &Path) -> Run {
     }
 }
 
-/// Same as `codec`, with a chosen working directory. `.codec.toml` discovery
+/// Same as `sema`, with a chosen working directory. `.sema.toml` discovery
 /// starts at the current directory, so tests that use a config need this.
-fn codec_in(args: &[&str], cwd: &Path) -> Run {
-    let out = Command::new(env!("CARGO_BIN_EXE_codec"))
+fn sema_in(args: &[&str], cwd: &Path) -> Run {
+    let out = Command::new(env!("CARGO_BIN_EXE_sema"))
         .args(args)
         .current_dir(cwd)
         .output()
-        .expect("failed to run codec");
+        .expect("failed to run sema");
     Run {
         code: out.status.code().expect("killed by signal"),
         stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
@@ -108,7 +108,7 @@ impl TempDir {
             .expect("clock")
             .as_nanos();
         let path = std::env::temp_dir().join(format!(
-            "codec-apply-{tag}-{}-{nanos}-{}",
+            "sema-apply-{tag}-{}-{nanos}-{}",
             std::process::id(),
             COUNT.fetch_add(1, Ordering::Relaxed)
         ));
@@ -156,10 +156,10 @@ fn git(dir: &Path, args: &[&str]) -> String {
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        .env("GIT_AUTHOR_NAME", "codec test")
-        .env("GIT_AUTHOR_EMAIL", "codec@example.com")
-        .env("GIT_COMMITTER_NAME", "codec test")
-        .env("GIT_COMMITTER_EMAIL", "codec@example.com")
+        .env("GIT_AUTHOR_NAME", "sema test")
+        .env("GIT_AUTHOR_EMAIL", "sema@example.com")
+        .env("GIT_COMMITTER_NAME", "sema test")
+        .env("GIT_COMMITTER_EMAIL", "sema@example.com")
         .output()
         .expect("failed to run git");
     assert!(
@@ -206,7 +206,7 @@ fn revision_fixture(tag: &str) -> RevisionFixture {
 fn generic_check_project(tag: &str) -> TempDir {
     let dir = TempDir::new(tag);
     dir.write(
-        ".codec.toml",
+        ".sema.toml",
         "[rust]\ncheck = \"echo 'src/a.rs:2:5: error: boom'\"\n",
     );
     dir.write("src/a.rs", "fn main() {}\n");
@@ -215,7 +215,7 @@ fn generic_check_project(tag: &str) -> TempDir {
 
 /// The declaration hash `show` prints, used to pin an `apply` target.
 fn symbol_hash(path: &Path, symbol: &str) -> String {
-    let run = codec(&["show", &format!("{}::{symbol}", path.display())]);
+    let run = sema(&["show", &format!("{}::{symbol}", path.display())]);
     assert_eq!(run.code, 0, "show failed: {}", run.stderr);
     header_hash(first_header(&run.stdout)).to_string()
 }
@@ -223,7 +223,7 @@ fn symbol_hash(path: &Path, symbol: &str) -> String {
 /// The declaration body as `show` prints it: everything below the header,
 /// ready to paste into a `replace` op.
 fn shown_body(path: &Path, symbol: &str) -> String {
-    let run = codec(&["show", &format!("{}::{symbol}", path.display())]);
+    let run = sema(&["show", &format!("{}::{symbol}", path.display())]);
     assert_eq!(run.code, 0, "show failed: {}", run.stderr);
     let body: Vec<&str> = run.stdout.lines().skip(1).collect();
     assert!(!body.is_empty(), "show printed no body");
@@ -284,7 +284,7 @@ fn header_hash(header: &str) -> &str {
 
 #[test]
 fn langs_lists_supported_languages() {
-    let run = codec(&["langs"]);
+    let run = sema(&["langs"]);
     assert_eq!(run.code, 0);
     assert!(run.stdout.contains("java:java"), "{}", run.stdout);
     assert!(run.stdout.contains("rust:rs"), "{}", run.stdout);
@@ -305,7 +305,7 @@ fn langs_lists_supported_languages() {
 
 #[test]
 fn outline_java_lists_members_without_bodies() {
-    let run = codec(&["outline", "fixtures/Foo.java"]);
+    let run = sema(&["outline", "fixtures/Foo.java"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
         run.stdout
@@ -329,7 +329,7 @@ fn outline_java_lists_members_without_bodies() {
 
 #[test]
 fn outline_rust_separates_trait_and_inherent_impls() {
-    let run = codec(&["outline", "fixtures/point.rs"]);
+    let run = sema(&["outline", "fixtures/point.rs"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(run.stdout.contains("impl Point:"), "{}", run.stdout);
     assert!(
@@ -347,7 +347,7 @@ fn outline_rust_separates_trait_and_inherent_impls() {
 
 #[test]
 fn outline_respects_depth() {
-    let run = codec(&["outline", "fixtures/Foo.java", "--depth", "0"]);
+    let run = sema(&["outline", "fixtures/Foo.java", "--depth", "0"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(run.stdout.contains("class Foo:"), "{}", run.stdout);
     assert!(!run.stdout.contains("method total"), "{}", run.stdout);
@@ -355,7 +355,7 @@ fn outline_respects_depth() {
 
 #[test]
 fn outline_filters_by_kind() {
-    let run = codec(&["outline", "fixtures/Foo.java", "--kind", "method"]);
+    let run = sema(&["outline", "fixtures/Foo.java", "--kind", "method"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(run.stdout.contains("method total"), "{}", run.stdout);
     assert!(!run.stdout.contains("field count"), "{}", run.stdout);
@@ -363,7 +363,7 @@ fn outline_filters_by_kind() {
 
 #[test]
 fn show_prints_the_exact_node() {
-    let run = codec(&["show", "fixtures/Foo.java::Foo.total:14"]);
+    let run = sema(&["show", "fixtures/Foo.java::Foo.total:14"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
         run.stdout
@@ -376,7 +376,7 @@ fn show_prints_the_exact_node() {
 
 #[test]
 fn show_sig_drops_the_body() {
-    let run = codec(&["show", "fixtures/point.rs::Point.total", "--sig"]);
+    let run = sema(&["show", "fixtures/point.rs::Point.total", "--sig"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
         run.stdout.contains("pub fn total(xs: &[i32]) -> i32 {"),
@@ -388,7 +388,7 @@ fn show_sig_drops_the_body() {
 
 #[test]
 fn show_resolves_by_unique_suffix() {
-    let run = codec(&["show", "--in", "fixtures/point.rs", "origin"]);
+    let run = sema(&["show", "--in", "fixtures/point.rs", "origin"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
         run.stdout.contains("fixtures/point.rs::Point.origin"),
@@ -399,8 +399,8 @@ fn show_resolves_by_unique_suffix() {
 
 #[test]
 fn show_header_carries_a_stable_symbol_hash() {
-    let first = codec(&["show", "fixtures/point.rs::Point.origin"]);
-    let second = codec(&["show", "fixtures/point.rs::Point.origin"]);
+    let first = sema(&["show", "fixtures/point.rs::Point.origin"]);
+    let second = sema(&["show", "fixtures/point.rs::Point.origin"]);
     assert_eq!(first.code, 0, "{}", first.stderr);
     assert_eq!(second.code, 0, "{}", second.stderr);
     assert_eq!(first.stdout, second.stdout);
@@ -414,8 +414,8 @@ fn show_header_carries_a_stable_symbol_hash() {
 
 #[test]
 fn show_sig_keeps_the_full_declaration_hash() {
-    let full = codec(&["show", "fixtures/point.rs::Point.total"]);
-    let sig = codec(&["show", "fixtures/point.rs::Point.total", "--sig"]);
+    let full = sema(&["show", "fixtures/point.rs::Point.total"]);
+    let sig = sema(&["show", "fixtures/point.rs::Point.total", "--sig"]);
     assert_eq!(full.code, 0, "{}", full.stderr);
     assert_eq!(sig.code, 0, "{}", sig.stderr);
 
@@ -440,7 +440,7 @@ fn show_hash_changes_when_the_declaration_changes() {
     let file = dir.write("point.rs", &source);
     let path = file.to_str().expect("utf-8 path").to_string();
 
-    let before = codec(&["show", &format!("{path}::Point.origin")]);
+    let before = sema(&["show", &format!("{path}::Point.origin")]);
 
     // A harmless comment inside the body is enough to re-identify the target.
     let edited = source.replacen(
@@ -451,7 +451,7 @@ fn show_hash_changes_when_the_declaration_changes() {
     assert_ne!(edited, source, "fixture body changed shape");
     std::fs::write(&file, &edited).expect("write edited copy");
 
-    let after = codec(&["show", &format!("{path}::Point.origin")]);
+    let after = sema(&["show", &format!("{path}::Point.origin")]);
 
     assert_eq!(before.code, 0, "{}", before.stderr);
     assert_eq!(after.code, 0, "{}", after.stderr);
@@ -469,7 +469,7 @@ fn show_hash_changes_when_the_declaration_changes() {
 
 #[test]
 fn show_reports_ambiguity_with_candidates() {
-    let run = codec(&["show", "fixtures/Foo.java::Foo.total"]);
+    let run = sema(&["show", "fixtures/Foo.java::Foo.total"]);
     assert_eq!(run.code, 1);
     assert!(run.stdout.is_empty());
     assert!(run.stderr.contains("ambiguous"), "{}", run.stderr);
@@ -483,7 +483,7 @@ fn show_reports_ambiguity_with_candidates() {
 
 #[test]
 fn show_missing_symbol_exits_one() {
-    let run = codec(&["show", "fixtures/Foo.java::Foo.nope"]);
+    let run = sema(&["show", "fixtures/Foo.java::Foo.nope"]);
     assert_eq!(run.code, 1);
     assert!(run.stderr.contains("symbol not found"), "{}", run.stderr);
     assert!(run.stderr.contains("Foo.total"), "{}", run.stderr);
@@ -491,7 +491,7 @@ fn show_missing_symbol_exits_one() {
 
 #[test]
 fn unsupported_extension_exits_two() {
-    let run = codec(&["outline", "Cargo.toml"]);
+    let run = sema(&["outline", "Cargo.toml"]);
     assert_eq!(run.code, 2);
     assert!(
         run.stderr.contains("unsupported file type"),
@@ -502,7 +502,7 @@ fn unsupported_extension_exits_two() {
 
 #[test]
 fn broken_syntax_still_outlines_but_marks_errors() {
-    let run = codec(&["outline", "fixtures/broken.rs"]);
+    let run = sema(&["outline", "fixtures/broken.rs"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(run.stdout.contains("fn good"), "{}", run.stdout);
     assert!(run.stdout.contains("!errors:"), "{}", run.stdout);
@@ -510,14 +510,14 @@ fn broken_syntax_still_outlines_but_marks_errors() {
 
 #[test]
 fn broken_syntax_degrades_show_to_exit_three() {
-    let run = codec(&["show", "fixtures/broken.rs::nothing"]);
+    let run = sema(&["show", "fixtures/broken.rs::nothing"]);
     assert_eq!(run.code, 3);
     assert!(run.stderr.contains("syntax error"), "{}", run.stderr);
 }
 
 #[test]
 fn tree_summarizes_a_directory() {
-    let run = codec(&["tree", "fixtures"]);
+    let run = sema(&["tree", "fixtures"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
         run.stdout
@@ -538,7 +538,7 @@ fn tree_summarizes_a_directory() {
 
 #[test]
 fn tree_depth_zero_lists_files_only() {
-    let run = codec(&["tree", "fixtures", "--depth", "0"]);
+    let run = sema(&["tree", "fixtures", "--depth", "0"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(run.stdout.contains("Foo.java (9 decls)"), "{}", run.stdout);
     assert!(!run.stdout.contains("class Foo"), "{}", run.stdout);
@@ -547,7 +547,7 @@ fn tree_depth_zero_lists_files_only() {
 #[test]
 fn tree_counts_every_declaration_at_every_depth() {
     for (depth, container, member) in [("0", false, false), ("1", true, false), ("2", true, true)] {
-        let run = codec(&["tree", "fixtures", "--depth", depth]);
+        let run = sema(&["tree", "fixtures", "--depth", depth]);
         assert_eq!(run.code, 0, "{}", run.stderr);
         assert!(
             run.stdout
@@ -577,7 +577,7 @@ fn tree_counts_every_declaration_at_every_depth() {
 
 #[test]
 fn tree_depth_two_nests_members() {
-    let run = codec(&["tree", "fixtures", "--depth", "2"]);
+    let run = sema(&["tree", "fixtures", "--depth", "2"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
         run.stdout.contains("      field count: int:7"),
@@ -594,7 +594,7 @@ fn tree_depth_two_nests_members() {
 
 #[test]
 fn tree_filters_by_kind() {
-    let run = codec(&["tree", "fixtures", "--kind", "fn"]);
+    let run = sema(&["tree", "fixtures", "--kind", "fn"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(run.stdout.contains("fn good"), "{}", run.stdout);
     assert!(!run.stdout.contains("class Foo"), "{}", run.stdout);
@@ -602,7 +602,7 @@ fn tree_filters_by_kind() {
 
 #[test]
 fn tree_respects_gitignore() {
-    let run = codec(&["tree", "."]);
+    let run = sema(&["tree", "."]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(run.stdout.contains("src/"), "{}", run.stdout);
     assert!(!run.stdout.contains("target/"), "{}", run.stdout);
@@ -610,7 +610,7 @@ fn tree_respects_gitignore() {
 
 #[test]
 fn tree_on_a_single_file_works() {
-    let run = codec(&["tree", "fixtures/Foo.java", "--depth", "2"]);
+    let run = sema(&["tree", "fixtures/Foo.java", "--depth", "2"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
         run.stdout.contains("fixtures/Foo.java @ 1 file, 9 decls"),
@@ -621,14 +621,14 @@ fn tree_on_a_single_file_works() {
 
 #[test]
 fn tree_missing_path_exits_one() {
-    let run = codec(&["tree", "no/such/dir"]);
+    let run = sema(&["tree", "no/such/dir"]);
     assert_eq!(run.code, 1);
     assert!(run.stderr.contains("no such path"), "{}", run.stderr);
 }
 
 #[test]
 fn find_rust_pattern_reports_symbol_and_range() {
-    let run = codec(&["find", "sum += $X", "--in", "fixtures/point.rs"]);
+    let run = sema(&["find", "sum += $X", "--in", "fixtures/point.rs"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(
         run.stdout,
@@ -639,7 +639,7 @@ fn find_rust_pattern_reports_symbol_and_range() {
 
 #[test]
 fn find_java_pattern_reports_member_symbol() {
-    let run = codec(&["find", "total($A)", "--in", "fixtures/Foo.java"]);
+    let run = sema(&["find", "total($A)", "--in", "fixtures/Foo.java"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(
         run.stdout,
@@ -649,7 +649,7 @@ fn find_java_pattern_reports_member_symbol() {
 
 #[test]
 fn find_without_enclosing_declaration_prints_dash() {
-    let run = codec(&["find", "use $A;", "--in", "fixtures/point.rs"]);
+    let run = sema(&["find", "use $A;", "--in", "fixtures/point.rs"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(
         run.stdout,
@@ -659,7 +659,7 @@ fn find_without_enclosing_declaration_prints_dash() {
 
 #[test]
 fn find_multiline_snippet_keeps_indentation() {
-    let run = codec(&[
+    let run = sema(&[
         "find",
         "pub fn origin() -> Self { $$$B }",
         "--in",
@@ -674,14 +674,14 @@ fn find_multiline_snippet_keeps_indentation() {
 
 #[test]
 fn find_attributes_multi_declarator_field_to_the_right_name() {
-    let name = codec(&["find", "name", "--in", "fixtures/Foo.java"]);
+    let name = sema(&["find", "name", "--in", "fixtures/Foo.java"]);
     assert_eq!(name.code, 0, "{}", name.stderr);
     assert_eq!(
         name.stdout,
         "fixtures/Foo.java::Foo.name:8 @147-151\n  name\n"
     );
 
-    let label = codec(&["find", "label", "--in", "fixtures/Foo.java"]);
+    let label = sema(&["find", "label", "--in", "fixtures/Foo.java"]);
     assert_eq!(label.code, 0, "{}", label.stderr);
     assert_eq!(
         label.stdout,
@@ -691,7 +691,7 @@ fn find_attributes_multi_declarator_field_to_the_right_name() {
 
 #[test]
 fn find_empty_pattern_exits_two() {
-    let run = codec(&["find", "", "--in", "fixtures"]);
+    let run = sema(&["find", "", "--in", "fixtures"]);
     assert_eq!(run.code, 2);
     assert!(run.stdout.is_empty(), "{}", run.stdout);
     assert!(run.stderr.contains("pattern"), "{}", run.stderr);
@@ -699,7 +699,7 @@ fn find_empty_pattern_exits_two() {
 
 #[test]
 fn find_pattern_bad_for_one_language_exits_two_naming_language() {
-    let run = codec(&["find", "sum += 1; sum += 2;", "--in", "fixtures"]);
+    let run = sema(&["find", "sum += 1; sum += 2;", "--in", "fixtures"]);
     assert_eq!(run.code, 2);
     assert!(run.stdout.is_empty(), "{}", run.stdout);
     assert!(run.stderr.contains("pattern"), "{}", run.stderr);
@@ -709,7 +709,7 @@ fn find_pattern_bad_for_one_language_exits_two_naming_language() {
 
 #[test]
 fn find_invalid_syntax_pattern_exits_two() {
-    let run = codec(&["find", "fn (", "--in", "fixtures/point.rs"]);
+    let run = sema(&["find", "fn (", "--in", "fixtures/point.rs"]);
     assert_eq!(run.code, 2);
     assert!(run.stdout.is_empty(), "{}", run.stdout);
     assert!(run.stderr.contains("pattern"), "{}", run.stderr);
@@ -719,7 +719,7 @@ fn find_invalid_syntax_pattern_exits_two() {
 fn find_pattern_with_nested_syntax_error_exits_two() {
     // The root parses as a `let` statement; only the missing initializer is
     // an ERROR node, so a root-only check would accept this pattern.
-    let run = codec(&["find", "let $A = ;", "--in", "fixtures/point.rs"]);
+    let run = sema(&["find", "let $A = ;", "--in", "fixtures/point.rs"]);
     assert_eq!(run.code, 2);
     assert!(run.stdout.is_empty(), "{}", run.stdout);
     assert!(run.stderr.contains("syntax errors"), "{}", run.stderr);
@@ -728,15 +728,15 @@ fn find_pattern_with_nested_syntax_error_exits_two() {
 #[test]
 fn find_rejects_deeply_nested_pattern_without_crashing() {
     let nested = format!("{}x{}", "(".repeat(600), ")".repeat(600));
-    let run = codec(&["find", &nested, "--in", "fixtures/point.rs"]);
+    let run = sema(&["find", &nested, "--in", "fixtures/point.rs"]);
     assert_eq!(run.code, 2, "{}", run.stderr);
     assert!(run.stderr.contains("nests deeper"), "{}", run.stderr);
 }
 
 #[test]
 fn find_is_deterministic() {
-    let first = codec(&["find", "sum += $X", "--in", "fixtures"]);
-    let second = codec(&["find", "sum += $X", "--in", "fixtures"]);
+    let first = sema(&["find", "sum += $X", "--in", "fixtures"]);
+    let second = sema(&["find", "sum += $X", "--in", "fixtures"]);
     assert_eq!(first.code, 0, "{}", first.stderr);
     assert_eq!(second.code, 0, "{}", second.stderr);
     assert_eq!(first.stdout, second.stdout);
@@ -747,7 +747,7 @@ fn find_is_deterministic() {
 
 #[test]
 fn find_limit_truncates_and_marks() {
-    let all = codec(&["find", "$A", "--in", "fixtures"]);
+    let all = sema(&["find", "$A", "--in", "fixtures"]);
     assert_eq!(all.code, 0, "{}", all.stderr);
     let total = all
         .stdout
@@ -756,7 +756,7 @@ fn find_limit_truncates_and_marks() {
         .count();
     assert!(total > 1, "{}", all.stdout);
 
-    let run = codec(&["find", "$A", "--in", "fixtures", "--limit", "1"]);
+    let run = sema(&["find", "$A", "--in", "fixtures", "--limit", "1"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     let headers = run
         .stdout
@@ -778,7 +778,7 @@ fn find_limit_truncates_and_marks() {
 
 #[test]
 fn find_lang_filter_excludes_other_languages() {
-    let run = codec(&["find", "sum += $X", "--in", "fixtures", "--lang", "java"]);
+    let run = sema(&["find", "sum += $X", "--in", "fixtures", "--lang", "java"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(
         run.stdout,
@@ -788,7 +788,7 @@ fn find_lang_filter_excludes_other_languages() {
 
 #[test]
 fn find_no_matches_is_silent_on_a_clean_tree() {
-    let clean = codec(&["find", "zzz($A)", "--in", "fixtures/point.rs"]);
+    let clean = sema(&["find", "zzz($A)", "--in", "fixtures/point.rs"]);
     assert_eq!(clean.code, 0, "{}", clean.stderr);
     assert!(clean.stdout.is_empty(), "{}", clean.stdout);
 }
@@ -797,7 +797,7 @@ fn find_no_matches_is_silent_on_a_clean_tree() {
 fn find_no_matches_still_reports_syntax_errors() {
     // A missed match may be caused by an unparsed file, so an empty result
     // over a dirty tree carries the warning instead of looking authoritative.
-    let dirty = codec(&["find", "zzz($A)", "--in", "fixtures"]);
+    let dirty = sema(&["find", "zzz($A)", "--in", "fixtures"]);
     assert_eq!(dirty.code, 0, "{}", dirty.stderr);
     assert_eq!(
         dirty.stdout,
@@ -807,18 +807,18 @@ fn find_no_matches_still_reports_syntax_errors() {
 
 #[test]
 fn find_header_can_be_passed_to_show() {
-    let found = codec(&["find", "sum += $X", "--in", "fixtures/Foo.java"]);
+    let found = sema(&["find", "sum += $X", "--in", "fixtures/Foo.java"]);
     assert_eq!(found.code, 0, "{}", found.stderr);
     let header = found.stdout.lines().next().expect("one match");
     let target = header.split(" @").next().expect("range is separate");
-    let shown = codec(&["show", target]);
+    let shown = sema(&["show", target]);
     assert_eq!(shown.code, 0, "{}", shown.stderr);
     assert!(shown.stdout.contains("sum += x;"), "{}", shown.stdout);
 }
 
 #[test]
 fn find_rejects_unsupported_lang() {
-    let run = codec(&["find", "$A", "--in", "fixtures", "--lang", "python"]);
+    let run = sema(&["find", "$A", "--in", "fixtures", "--lang", "python"]);
     assert_eq!(run.code, 2);
     assert!(run.stdout.is_empty(), "{}", run.stdout);
     assert!(run.stderr.contains("invalid value"), "{}", run.stderr);
@@ -826,7 +826,7 @@ fn find_rejects_unsupported_lang() {
 
 #[test]
 fn find_rejects_zero_limit() {
-    let run = codec(&["find", "$A", "--in", "fixtures", "--limit", "0"]);
+    let run = sema(&["find", "$A", "--in", "fixtures", "--limit", "0"]);
     assert_eq!(run.code, 2);
     assert!(run.stdout.is_empty(), "{}", run.stdout);
     assert!(run.stderr.contains("--limit"), "{}", run.stderr);
@@ -834,7 +834,7 @@ fn find_rejects_zero_limit() {
 
 #[test]
 fn find_pretty_appends_source_hash() {
-    let run = codec(&["--pretty", "find", "use $A;", "--in", "fixtures/point.rs"]);
+    let run = sema(&["--pretty", "find", "use $A;", "--in", "fixtures/point.rs"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     let header = run.stdout.lines().next().unwrap_or_default();
     let (head, hash) = header.rsplit_once(" #").expect("hash suffix");
@@ -845,7 +845,7 @@ fn find_pretty_appends_source_hash() {
 
 #[test]
 fn find_marks_files_with_syntax_errors() {
-    let run = codec(&["find", "sum += $X", "--in", "fixtures"]);
+    let run = sema(&["find", "sum += $X", "--in", "fixtures"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     let last = run.stdout.lines().last().unwrap_or_default();
     assert_eq!(
@@ -856,7 +856,7 @@ fn find_marks_files_with_syntax_errors() {
 
 #[test]
 fn find_missing_path_exits_one() {
-    let run = codec(&["find", "$A", "--in", "no/such/dir"]);
+    let run = sema(&["find", "$A", "--in", "no/such/dir"]);
     assert_eq!(run.code, 1);
     assert!(run.stdout.is_empty(), "{}", run.stdout);
     assert!(run.stderr.contains("no such path"), "{}", run.stderr);
@@ -864,7 +864,7 @@ fn find_missing_path_exits_one() {
 
 #[test]
 fn find_unsupported_file_exits_two() {
-    let run = codec(&["find", "$A", "--in", "Cargo.toml"]);
+    let run = sema(&["find", "$A", "--in", "Cargo.toml"]);
     assert_eq!(run.code, 2);
     assert!(run.stdout.is_empty(), "{}", run.stdout);
     assert!(
@@ -876,7 +876,7 @@ fn find_unsupported_file_exits_two() {
 
 #[test]
 fn find_rejects_lang_that_contradicts_the_file() {
-    let run = codec(&[
+    let run = sema(&[
         "find",
         "sum += $X",
         "--in",
@@ -891,7 +891,7 @@ fn find_rejects_lang_that_contradicts_the_file() {
 
 #[test]
 fn find_reports_when_no_file_can_be_scanned() {
-    let run = codec(&["find", "$A", "--in", "docs"]);
+    let run = sema(&["find", "$A", "--in", "docs"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(run.stdout, "!files: 0 supported files under docs\n");
 }
@@ -899,7 +899,7 @@ fn find_reports_when_no_file_can_be_scanned() {
 #[test]
 fn find_reports_files_it_could_not_read() {
     let dir = std::env::temp_dir().join(format!(
-        "codec-find-{}-{}",
+        "sema-find-{}-{}",
         std::process::id(),
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -910,7 +910,7 @@ fn find_reports_files_it_could_not_read() {
     std::fs::write(dir.join("ok.rs"), "fn ok() {}\n").expect("write");
     std::fs::write(dir.join("latin.rs"), [0xff, 0xfe]).expect("write");
 
-    let run = codec(&[
+    let run = sema(&[
         "find",
         "fn $F($$$A) { $$$B }",
         "--in",
@@ -948,7 +948,7 @@ pub fn total(xs: &[i32]) -> i32 {
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(!run.stdout.contains('\u{1b}'), "agent output must be plain");
@@ -993,7 +993,7 @@ public int total(List<Integer> items) {
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     let expected = original.replacen(
@@ -1011,7 +1011,7 @@ fn apply_delete_removes_the_whole_line() {
     let hash = symbol_hash(&file, "gone");
     let yaml = transaction(&[op_yaml("delete", &file, "gone", &hash, None, None)]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(read(&file), "fn keep() {}\n");
@@ -1042,7 +1042,7 @@ fn apply_insert_before_and_after_place_methods_around_the_target() {
         ),
     ]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     let expected = original
@@ -1074,7 +1074,7 @@ fn apply_append_child_inserts_before_the_closing_brace() {
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     let expected = original.replacen(
@@ -1100,7 +1100,7 @@ fn apply_insert_child_places_a_method_before_the_named_sibling() {
         Some("Point.total"),
     )]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     let expected = original.replacen(
@@ -1127,7 +1127,7 @@ fn apply_dry_run_prints_a_diff_and_writes_nothing() {
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-", "--dry-run", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--dry-run", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
@@ -1162,7 +1162,7 @@ fn apply_stale_hash_exits_five_and_reports_both_hashes() {
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 5);
     assert!(run.stderr.contains("expected 00000000"), "{}", run.stderr);
@@ -1189,7 +1189,7 @@ fn apply_missing_symbol_with_hash_exits_five() {
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 5);
     assert!(
@@ -1218,7 +1218,7 @@ fn apply_invalid_body_exits_four_without_writing() {
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 4, "{}", run.stderr);
     assert!(run.stderr.contains("re-parse"), "{}", run.stderr);
@@ -1253,7 +1253,7 @@ fn apply_multi_file_transaction_is_all_or_nothing() {
         ),
     ]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 4, "{}", run.stderr);
     assert!(run.stderr.contains("Foo.java"), "{}", run.stderr);
@@ -1267,7 +1267,7 @@ fn apply_malformed_yaml_exits_two() {
     let file = dir.copy("fixtures/point.rs");
     let original = read(&file);
 
-    let run = codec_stdin(
+    let run = sema_stdin(
         &["apply", "-", "--no-fmt"],
         "ops:\n  - op: replace\n    target: [\n",
     );
@@ -1305,7 +1305,7 @@ fn apply_overlapping_edits_exit_two() {
         ),
     ]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 2, "{}", run.stderr);
     assert!(run.stderr.contains("overlapping"), "{}", run.stderr);
@@ -1327,7 +1327,7 @@ fn apply_rejects_a_java_multi_declarator_field() {
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 2, "{}", run.stderr);
     assert!(run.stderr.contains("shares its line"), "{}", run.stderr);
@@ -1342,7 +1342,7 @@ fn apply_dirty_target_exits_three() {
     let original = read(&file);
     let yaml = transaction(&[op_yaml("delete", &file, "good", "00000000", None, None)]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 3, "{}", run.stderr);
     assert!(run.stderr.contains("syntax error"), "{}", run.stderr);
@@ -1371,7 +1371,7 @@ sum
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-"], &yaml);
+    let run = sema_stdin(&["apply", "-"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(run.stdout.starts_with("applied "), "{}", run.stdout);
@@ -1413,7 +1413,7 @@ fn apply_rejects_incomplete_ops() {
     );
 
     for yaml in [missing_hash, unknown_op, body_on_delete, unknown_field] {
-        let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+        let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
         assert_eq!(run.code, 2, "{}", run.stderr);
         assert_eq!(read(&file), original);
     }
@@ -1430,7 +1430,7 @@ fn apply_accepts_hash_spellings() {
             "ops:\n  - op: replace\n    target: \"{}::Point.total\"\n    hash: {hash}\n    body: |\n      fn total() {{}}\n",
             file.display()
         );
-        let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+        let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
         assert_eq!(run.code, 5, "hash {hash}: {}", run.stderr);
         assert!(
             run.stderr.contains("expected 12345678"),
@@ -1461,8 +1461,8 @@ return 42;
         None,
     )]);
 
-    // An empty PATH makes the formatter lookup fail without affecting codec.
-    let run = codec_stdin_with(&["apply", "-"], &yaml, Some("/nonexistent"));
+    // An empty PATH makes the formatter lookup fail without affecting sema.
+    let run = sema_stdin_with(&["apply", "-"], &yaml, Some("/nonexistent"));
 
     assert_eq!(run.code, 2, "{}", run.stderr);
     assert!(run.stderr.contains("clang-format"), "{}", run.stderr);
@@ -1497,7 +1497,7 @@ return 42;
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-"], &yaml);
+    let run = sema_stdin(&["apply", "-"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
@@ -1522,7 +1522,7 @@ fn apply_replaces_a_single_java_field() {
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     let expected = original.replacen(
@@ -1563,7 +1563,7 @@ fn apply_merges_two_spellings_of_one_file() {
         ),
     ]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(
@@ -1596,7 +1596,7 @@ fn apply_unresolvable_path_exits_one() {
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 1, "{}", run.stderr);
     assert!(run.stderr.contains("cannot resolve"), "{}", run.stderr);
@@ -1614,7 +1614,7 @@ fn apply_keeps_a_multiline_rust_raw_string_verbatim() {
     let body = "fn text() -> &'static str {\n    let s = r#\"line one\nline two\"#;\n    s\n}\n";
     let yaml = transaction(&[op_yaml("replace", &file, "S.text", &hash, Some(body), None)]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     let written = read(&file);
@@ -1623,7 +1623,7 @@ fn apply_keeps_a_multiline_rust_raw_string_verbatim() {
         "the literal gained indentation:\n{written}"
     );
     // The re-parse inside apply covers syntax; show confirms the handle resolves.
-    let shown = codec(&["show", &format!("{}::S.text", file.display())]);
+    let shown = sema(&["show", &format!("{}::S.text", file.display())]);
     assert_eq!(shown.code, 0, "{}", shown.stderr);
 }
 
@@ -1645,7 +1645,7 @@ fn apply_keeps_a_java_text_block_verbatim() {
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     let written = read(&file);
@@ -1653,7 +1653,7 @@ fn apply_keeps_a_java_text_block_verbatim() {
         written.contains("return \"\"\"\n  text\n\"\"\";"),
         "the text block's inner line changed:\n{written}"
     );
-    let shown = codec(&["show", &format!("{}::Block.text", file.display())]);
+    let shown = sema(&["show", &format!("{}::Block.text", file.display())]);
     assert_eq!(shown.code, 0, "{}", shown.stderr);
 }
 
@@ -1666,7 +1666,7 @@ fn apply_uses_the_project_rustfmt_config() {
     let body = "fn target(first_argument: i32, second_argument: i32, third_argument: i32) -> i32 {\n    first_argument + second_argument + third_argument\n}\n";
     let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
 
-    let run = codec_stdin(&["apply", "-"], &yaml);
+    let run = sema_stdin(&["apply", "-"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     let written = read(&file);
@@ -1709,7 +1709,7 @@ fn apply_writes_through_a_symlink() {
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(read(&real), "fn a() { let x = 1; }\n");
@@ -1751,7 +1751,7 @@ fn apply_write_failure_exits_six() {
         std::fs::set_permissions(&dir.path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         return;
     }
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
     std::fs::set_permissions(&dir.path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
 
     assert_eq!(run.code, 6, "{}", run.stderr);
@@ -1805,7 +1805,7 @@ fn apply_rollback_restores_the_first_file() {
             .expect("chmod");
         return;
     }
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
     std::fs::set_permissions(&second_dir, std::fs::Permissions::from_mode(0o755)).expect("chmod");
 
     assert_eq!(run.code, 6, "{}", run.stderr);
@@ -1843,7 +1843,7 @@ fn apply_reports_each_changed_file() {
         ),
     ]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     let applied: Vec<&str> = run.stdout.lines().collect();
@@ -1877,7 +1877,7 @@ fn apply_insert_after_the_last_line_without_a_newline() {
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(
@@ -1899,7 +1899,7 @@ fn apply_delete_removes_the_last_line_without_a_newline() {
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(read(&file), "fn keep() {}\n");
@@ -1918,7 +1918,7 @@ fn apply_append_child_to_an_empty_impl() {
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(
@@ -1950,7 +1950,7 @@ fn apply_keeps_crlf_line_endings() {
         ),
     ]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     let bytes = std::fs::read(&file).expect("read crlf file");
@@ -1985,7 +1985,7 @@ fn apply_preserves_file_permissions() {
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     let mode = std::fs::metadata(&file)
@@ -2010,7 +2010,7 @@ fn apply_reads_the_edition_from_the_nearest_cargo_toml() {
 
     // The fallback edition 2024 accepts this file; the project says 2015, so
     // rustfmt rejects `async fn` and nothing is written.
-    let run = codec_stdin(&["apply", "-"], &yaml);
+    let run = sema_stdin(&["apply", "-"], &yaml);
 
     assert_eq!(run.code, 2, "{}", run.stderr);
     assert!(run.stderr.contains("rustfmt failed"), "{}", run.stderr);
@@ -2035,7 +2035,7 @@ fn apply_rustfmt_ignores_the_callers_config() {
         None,
     )]);
 
-    let run = codec_stdin_cwd(&["apply", "-"], &yaml, &caller.path);
+    let run = sema_stdin_cwd(&["apply", "-"], &yaml, &caller.path);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     let written = read(&file);
@@ -2055,7 +2055,7 @@ fn apply_normalizes_a_crlf_body_in_an_lf_file() {
         file.display()
     );
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     let written = read(&file);
@@ -2074,7 +2074,7 @@ fn apply_formats_a_multiline_rust_literal_without_changing_it() {
     let body = "fn text() -> &'static str {\n    let s = r#\"line one\nline two\"#;\n    s\n}\n";
     let yaml = transaction(&[op_yaml("replace", &file, "S.text", &hash, Some(body), None)]);
 
-    let run = codec_stdin(&["apply", "-"], &yaml);
+    let run = sema_stdin(&["apply", "-"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     let written = read(&file);
@@ -2119,7 +2119,7 @@ fn apply_formats_a_java_text_block_without_changing_it() {
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-"], &yaml);
+    let run = sema_stdin(&["apply", "-"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     let written = read(&file);
@@ -2147,7 +2147,7 @@ fn apply_replacing_a_java_text_block_with_the_shown_body_is_idempotent() {
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(
@@ -2175,7 +2175,7 @@ fn apply_replacing_a_local_text_block_with_the_shown_body_is_idempotent() {
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(
@@ -2201,7 +2201,7 @@ fn apply_lands_a_column_zero_java_text_block_at_the_target_indent() {
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(
@@ -2228,7 +2228,7 @@ fn apply_changing_only_the_text_block_keeps_the_declaration_indentation() {
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(
@@ -2243,7 +2243,7 @@ fn apply_replacing_with_the_shown_body_is_idempotent() {
     let dir = TempDir::new("idempotent");
     let file = dir.copy("fixtures/point.rs");
     let original = read(&file);
-    let shown = codec(&["show", &format!("{}::Point.total", file.display())]);
+    let shown = sema(&["show", &format!("{}::Point.total", file.display())]);
     assert_eq!(shown.code, 0, "{}", shown.stderr);
     let body: Vec<&str> = shown.stdout.lines().skip(1).collect();
     assert!(!body.is_empty(), "show printed no body");
@@ -2257,7 +2257,7 @@ fn apply_replacing_with_the_shown_body_is_idempotent() {
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(read(&file), original, "a copied body changed indentation");
@@ -2265,7 +2265,7 @@ fn apply_replacing_with_the_shown_body_is_idempotent() {
 
 #[test]
 fn check_parse_only_reports_syntax_errors() {
-    let run = codec(&["check", "--parse-only", "fixtures/broken.rs"]);
+    let run = sema(&["check", "--parse-only", "fixtures/broken.rs"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
         run.stdout
@@ -2288,7 +2288,7 @@ fn check_parse_only_reports_syntax_errors() {
 
 #[test]
 fn check_parse_only_clean_file_is_silent() {
-    let run = codec(&["check", "--parse-only", "fixtures/point.rs"]);
+    let run = sema(&["check", "--parse-only", "fixtures/point.rs"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(run.stdout.is_empty(), "{}", run.stdout);
 }
@@ -2296,7 +2296,7 @@ fn check_parse_only_clean_file_is_silent() {
 #[test]
 fn check_reports_generic_diagnostics() {
     let dir = generic_check_project("check-generic");
-    let run = codec_in(&["check", "src/a.rs"], &dir.path);
+    let run = sema_in(&["check", "src/a.rs"], &dir.path);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(run.stdout, "src/a.rs:2-2 error - boom\n");
 }
@@ -2314,19 +2314,19 @@ fn check_parses_cargo_json() {
 
     let dir = TempDir::new("check-cargo-json");
     dir.write(
-        ".codec.toml",
+        ".sema.toml",
         "[rust]\ncheck = \"cargo check --quiet --message-format=json\"\n",
     );
     dir.write(
         "Cargo.toml",
-        "[package]\nname = \"codec-check-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
+        "[package]\nname = \"sema-check-fixture\"\nversion = \"0.1.0\"\nedition = \"2021\"\n\n[workspace]\n",
     );
     dir.write(
         "src/main.rs",
         "fn main() {\n    let _x: u32 = \"nope\";\n}\n",
     );
 
-    let run = codec_in(&["check", "src/main.rs"], &dir.path);
+    let run = sema_in(&["check", "src/main.rs"], &dir.path);
     assert_eq!(
         run.code, 0,
         "stderr: {}\nstdout: {}",
@@ -2341,32 +2341,29 @@ fn check_parses_cargo_json() {
 #[test]
 fn check_missing_command_exits_two() {
     let dir = TempDir::new("check-missing-command");
-    dir.write(".codec.toml", "[rust]\nformat = \"rustfmt\"\n");
+    dir.write(".sema.toml", "[rust]\nformat = \"rustfmt\"\n");
     dir.write("src/a.rs", "fn main() {}\n");
 
-    let run = codec_in(&["check", "src/a.rs"], &dir.path);
+    let run = sema_in(&["check", "src/a.rs"], &dir.path);
     assert_eq!(run.code, 2, "{}", run.stderr);
     assert!(run.stderr.contains("rust"), "{}", run.stderr);
-    assert!(run.stderr.contains(".codec.toml"), "{}", run.stderr);
+    assert!(run.stderr.contains(".sema.toml"), "{}", run.stderr);
 }
 
 #[test]
 fn check_missing_tool_exits_two() {
     let dir = TempDir::new("check-missing-tool");
-    dir.write(
-        ".codec.toml",
-        "[rust]\ncheck = \"codec-no-such-tool-xyz\"\n",
-    );
+    dir.write(".sema.toml", "[rust]\ncheck = \"sema-no-such-tool-xyz\"\n");
     dir.write("src/a.rs", "fn main() {}\n");
 
-    let run = codec_in(&["check", "src/a.rs"], &dir.path);
+    let run = sema_in(&["check", "src/a.rs"], &dir.path);
     assert_eq!(run.code, 2, "{}", run.stderr);
     assert!(
-        run.stderr.contains("codec-no-such-tool-xyz"),
+        run.stderr.contains("sema-no-such-tool-xyz"),
         "{}",
         run.stderr
     );
-    assert!(run.stderr.contains(".codec.toml"), "{}", run.stderr);
+    assert!(run.stderr.contains(".sema.toml"), "{}", run.stderr);
     assert!(!run.stderr.contains("panicked"), "{}", run.stderr);
 }
 
@@ -2374,12 +2371,12 @@ fn check_missing_tool_exits_two() {
 fn check_filters_to_requested_paths() {
     let dir = TempDir::new("check-filtered");
     dir.write(
-        ".codec.toml",
+        ".sema.toml",
         "[rust]\ncheck = \"echo 'src/other.rs:1:1: error: elsewhere'\"\n",
     );
     dir.write("src/a.rs", "fn main() {}\n");
 
-    let run = codec_in(&["check", "src/a.rs"], &dir.path);
+    let run = sema_in(&["check", "src/a.rs"], &dir.path);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
         run.stdout
@@ -2394,7 +2391,7 @@ fn check_filters_to_requested_paths() {
 fn check_rejects_missing_path_and_unsupported_file() {
     let dir = TempDir::new("check-bad-paths");
 
-    let missing = codec_in(&["check", "nope.rs"], &dir.path);
+    let missing = sema_in(&["check", "nope.rs"], &dir.path);
     assert_eq!(missing.code, 1, "{}", missing.stderr);
     assert!(
         missing.stderr.contains("no such path"),
@@ -2403,7 +2400,7 @@ fn check_rejects_missing_path_and_unsupported_file() {
     );
 
     dir.write("notes.txt", "hello\n");
-    let unsupported = codec_in(&["check", "notes.txt"], &dir.path);
+    let unsupported = sema_in(&["check", "notes.txt"], &dir.path);
     assert_eq!(unsupported.code, 2, "{}", unsupported.stderr);
     assert!(
         unsupported.stderr.contains("unsupported file type"),
@@ -2417,21 +2414,17 @@ fn check_no_config_exits_two() {
     let dir = TempDir::new("check-no-config");
     dir.write("src/a.rs", "fn main() {}\n");
 
-    let run = codec_in(&["check", "src/a.rs"], &dir.path);
+    let run = sema_in(&["check", "src/a.rs"], &dir.path);
     assert_eq!(run.code, 2, "{}", run.stderr);
-    assert!(
-        run.stderr.contains("no .codec.toml found"),
-        "{}",
-        run.stderr
-    );
+    assert!(run.stderr.contains("no .sema.toml found"), "{}", run.stderr);
     assert!(run.stderr.contains("--parse-only"), "{}", run.stderr);
 }
 
 #[test]
 fn check_is_deterministic() {
     let dir = generic_check_project("check-deterministic");
-    let first = codec_in(&["check", "src/a.rs"], &dir.path);
-    let second = codec_in(&["check", "src/a.rs"], &dir.path);
+    let first = sema_in(&["check", "src/a.rs"], &dir.path);
+    let second = sema_in(&["check", "src/a.rs"], &dir.path);
     assert_eq!(first.code, 0, "{}", first.stderr);
     assert_eq!(second.code, 0, "{}", second.stderr);
     assert_eq!(first.stdout, second.stdout);
@@ -2441,16 +2434,16 @@ fn check_is_deterministic() {
 #[test]
 fn check_unknown_config_key_exits_two() {
     let dir = TempDir::new("check-unknown-key");
-    dir.write(".codec.toml", "[rust]\nchek = \"cargo check\"\n");
+    dir.write(".sema.toml", "[rust]\nchek = \"cargo check\"\n");
     dir.write("src/a.rs", "fn main() {}\n");
 
-    let run = codec_in(&["check", "src/a.rs"], &dir.path);
+    let run = sema_in(&["check", "src/a.rs"], &dir.path);
     assert_eq!(run.code, 2, "{}", run.stderr);
-    assert!(run.stderr.contains(".codec.toml"), "{}", run.stderr);
+    assert!(run.stderr.contains(".sema.toml"), "{}", run.stderr);
     assert!(run.stderr.contains("unknown field"), "{}", run.stderr);
 }
 
-/// A `.codec.toml` whose Rust check reports one error when the target contains
+/// A `.sema.toml` whose Rust check reports one error when the target contains
 /// `BAD`, and no diagnostics otherwise. The `\n` is a TOML escape, so the
 /// command handed to `sh -c` contains the newline that `printf` prints.
 const BAD_CHECK: &str = "[rust]\ncheck = \"grep -q BAD {file} && printf '%s:1:1: error: bad code\\n' {file} || true\"\n";
@@ -2464,7 +2457,7 @@ fn verify_target(dir: &TempDir) -> PathBuf {
 fn apply_uses_the_configured_formatter() {
     let dir = TempDir::new("configured-formatter");
     dir.write(
-        ".codec.toml",
+        ".sema.toml",
         "[rust]\nformat = \"sed 's/PLACEHOLDER/REPLACED/'\"\n",
     );
     let file = verify_target(&dir);
@@ -2472,7 +2465,7 @@ fn apply_uses_the_configured_formatter() {
     let body = "fn target() -> i32 {\n    let PLACEHOLDER = 1;\n    PLACEHOLDER\n}\n";
     let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
 
-    let run = codec_stdin(&["apply", "-"], &yaml);
+    let run = sema_stdin(&["apply", "-"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     let written = read(&file);
@@ -2485,8 +2478,8 @@ fn apply_uses_the_configured_formatter() {
 fn apply_missing_configured_formatter_exits_two() {
     let dir = TempDir::new("configured-formatter-missing");
     dir.write(
-        ".codec.toml",
-        "[rust]\nformat = \"codec-no-such-formatter-xyz\"\n",
+        ".sema.toml",
+        "[rust]\nformat = \"sema-no-such-formatter-xyz\"\n",
     );
     let file = verify_target(&dir);
     let original = read(&file);
@@ -2494,15 +2487,15 @@ fn apply_missing_configured_formatter_exits_two() {
     let body = "fn target() -> i32 {\n    2\n}\n";
     let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
 
-    let run = codec_stdin(&["apply", "-"], &yaml);
+    let run = sema_stdin(&["apply", "-"], &yaml);
 
     assert_eq!(run.code, 2, "{}", run.stderr);
     assert!(
-        run.stderr.contains("codec-no-such-formatter-xyz"),
+        run.stderr.contains("sema-no-such-formatter-xyz"),
         "{}",
         run.stderr
     );
-    assert!(run.stderr.contains(".codec.toml"), "{}", run.stderr);
+    assert!(run.stderr.contains(".sema.toml"), "{}", run.stderr);
     assert!(run.stderr.contains("was not found"), "{}", run.stderr);
     assert_eq!(read(&file), original);
 }
@@ -2510,14 +2503,14 @@ fn apply_missing_configured_formatter_exits_two() {
 #[test]
 fn apply_verify_rolls_back_on_check_error() {
     let dir = TempDir::new("verify-error");
-    dir.write(".codec.toml", BAD_CHECK);
+    dir.write(".sema.toml", BAD_CHECK);
     let file = verify_target(&dir);
     let original = read(&file);
     let hash = symbol_hash(&file, "target");
     let body = "fn target() -> i32 {\n    let BAD = 1;\n    BAD\n}\n";
     let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
 
-    let run = codec_stdin(&["apply", "-", "--verify"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--verify"], &yaml);
 
     assert_eq!(
         run.code, 7,
@@ -2545,14 +2538,14 @@ fn apply_verify_rolls_back_on_check_error() {
 #[test]
 fn apply_verify_accepts_a_clean_edit() {
     let dir = TempDir::new("verify-clean");
-    dir.write(".codec.toml", BAD_CHECK);
+    dir.write(".sema.toml", BAD_CHECK);
     let file = verify_target(&dir);
     let original = read(&file);
     let hash = symbol_hash(&file, "target");
     let body = "fn target() -> i32 {\n    let GOOD = 1;\n    GOOD\n}\n";
     let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
 
-    let run = codec_stdin(&["apply", "-", "--verify"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--verify"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_ne!(read(&file), original);
@@ -2571,7 +2564,7 @@ fn apply_verify_accepts_a_clean_edit() {
 fn apply_verify_reports_warnings_without_rollback() {
     let dir = TempDir::new("verify-warning");
     dir.write(
-        ".codec.toml",
+        ".sema.toml",
         "[rust]\ncheck = \"printf '%s:1:1: warning: beware\\n' {file}\"\n",
     );
     let file = verify_target(&dir);
@@ -2580,7 +2573,7 @@ fn apply_verify_reports_warnings_without_rollback() {
     let body = "fn target() -> i32 {\n    2\n}\n";
     let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
 
-    let run = codec_stdin(&["apply", "-", "--verify"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--verify"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_ne!(read(&file), original);
@@ -2602,7 +2595,7 @@ fn apply_verify_reports_warnings_without_rollback() {
 fn apply_verify_requires_a_check_command() {
     let dir = TempDir::new("verify-no-check");
     dir.write(
-        ".codec.toml",
+        ".sema.toml",
         "[rust]\nformat = \"rustfmt --edition 2024 --emit stdout\"\n",
     );
     let file = verify_target(&dir);
@@ -2611,11 +2604,11 @@ fn apply_verify_requires_a_check_command() {
     let body = "fn target() -> i32 {\n    2\n}\n";
     let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
 
-    let run = codec_stdin(&["apply", "-", "--verify"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--verify"], &yaml);
 
     assert_eq!(run.code, 2, "{}", run.stderr);
     assert!(run.stderr.contains("no check command"), "{}", run.stderr);
-    assert!(run.stderr.contains(".codec.toml"), "{}", run.stderr);
+    assert!(run.stderr.contains(".sema.toml"), "{}", run.stderr);
     assert_eq!(read(&file), original);
 }
 
@@ -2628,7 +2621,7 @@ fn apply_verify_rejects_dry_run() {
     let body = "fn target() -> i32 {\n    2\n}\n";
     let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
 
-    let run = codec_stdin(&["apply", "-", "--dry-run", "--verify"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--dry-run", "--verify"], &yaml);
 
     assert_eq!(run.code, 2, "{}", run.stderr);
     assert!(run.stderr.contains("--dry-run"), "{}", run.stderr);
@@ -2640,8 +2633,8 @@ fn apply_verify_rejects_dry_run() {
 fn apply_verify_missing_tool_rolls_back() {
     let dir = TempDir::new("verify-missing-tool");
     dir.write(
-        ".codec.toml",
-        "[rust]\ncheck = \"codec-no-such-checker-xyz\"\n",
+        ".sema.toml",
+        "[rust]\ncheck = \"sema-no-such-checker-xyz\"\n",
     );
     let file = verify_target(&dir);
     let original = read(&file);
@@ -2649,15 +2642,15 @@ fn apply_verify_missing_tool_rolls_back() {
     let body = "fn target() -> i32 {\n    2\n}\n";
     let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
 
-    let run = codec_stdin(&["apply", "-", "--verify"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--verify"], &yaml);
 
     assert_eq!(run.code, 2, "{}", run.stderr);
     assert!(
-        run.stderr.contains("codec-no-such-checker-xyz"),
+        run.stderr.contains("sema-no-such-checker-xyz"),
         "{}",
         run.stderr
     );
-    assert!(run.stderr.contains(".codec.toml"), "{}", run.stderr);
+    assert!(run.stderr.contains(".sema.toml"), "{}", run.stderr);
     assert!(
         run.stderr.contains("rolled back 1 file(s)"),
         "{}",
@@ -2669,7 +2662,7 @@ fn apply_verify_missing_tool_rolls_back() {
 #[test]
 fn apply_verify_rolls_back_all_files() {
     let dir = TempDir::new("verify-all-files");
-    dir.write(".codec.toml", BAD_CHECK);
+    dir.write(".sema.toml", BAD_CHECK);
     let bad = verify_target(&dir);
     let good = dir.write("other.rs", "fn other() -> i32 {\n    1\n}\n");
     let bad_original = read(&bad);
@@ -2693,7 +2686,7 @@ fn apply_verify_rolls_back_all_files() {
         ),
     ]);
 
-    let run = codec_stdin(&["apply", "-", "--verify"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--verify"], &yaml);
 
     assert_eq!(
         run.code, 7,
@@ -2719,7 +2712,7 @@ fn cargo_available() -> bool {
         .is_ok_and(|out| out.status.success())
 }
 
-/// A Cargo workspace whose member carries its own `.codec.toml`. Cargo reports
+/// A Cargo workspace whose member carries its own `.sema.toml`. Cargo reports
 /// the member's files relative to the workspace root, above the config.
 fn workspace_project(tag: &str) -> TempDir {
     let dir = TempDir::new(tag);
@@ -2729,10 +2722,10 @@ fn workspace_project(tag: &str) -> TempDir {
     );
     dir.write(
         "member/Cargo.toml",
-        "[package]\nname = \"codec-check-member\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
+        "[package]\nname = \"sema-check-member\"\nversion = \"0.1.0\"\nedition = \"2021\"\n",
     );
     dir.write(
-        "member/.codec.toml",
+        "member/.sema.toml",
         "[rust]\ncheck = \"cargo check --quiet --message-format=json\"\n",
     );
     dir.write(
@@ -2756,7 +2749,7 @@ fn check_resolves_a_workspace_member_path() {
         "fn main() {\n    let _x: u32 = \"nope\";\n}\n",
     );
 
-    let run = codec_in(&["check", "src/main.rs"], &member);
+    let run = sema_in(&["check", "src/main.rs"], &member);
 
     assert_eq!(
         run.code, 0,
@@ -2788,7 +2781,7 @@ fn apply_verify_rolls_back_a_workspace_member_error() {
     let body = "fn helper() -> i32 {\n    \"nope\"\n}\n";
     let yaml = transaction(&[op_yaml("replace", &file, "helper", &hash, Some(body), None)]);
 
-    let run = codec_stdin_cwd(&["apply", "-", "--verify"], &yaml, &member);
+    let run = sema_stdin_cwd(&["apply", "-", "--verify"], &yaml, &member);
 
     assert_eq!(
         run.code, 7,
@@ -2807,7 +2800,7 @@ fn apply_verify_rolls_back_a_workspace_member_error() {
 #[test]
 fn apply_verify_outside_any_project_exits_two() {
     // The caller's directory is the repository root, which has its own
-    // `.codec.toml`; the target lives outside any project.
+    // `.sema.toml`; the target lives outside any project.
     let dir = TempDir::new("verify-no-project");
     let file = verify_target(&dir);
     let original = read(&file);
@@ -2815,11 +2808,11 @@ fn apply_verify_outside_any_project_exits_two() {
     let body = "fn target() -> i32 {\n    2\n}\n";
     let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
 
-    let run = codec_stdin(&["apply", "-", "--verify"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--verify"], &yaml);
 
     assert_eq!(run.code, 2, "{}", run.stderr);
     assert!(
-        run.stderr.contains("no .codec.toml found from"),
+        run.stderr.contains("no .sema.toml found from"),
         "{}",
         run.stderr
     );
@@ -2835,10 +2828,10 @@ const WARNING_FAILING_CHECK: &str =
 #[test]
 fn check_nonzero_exit_with_only_warnings_exits_two() {
     let dir = TempDir::new("check-warning-exit");
-    dir.write(".codec.toml", WARNING_FAILING_CHECK);
+    dir.write(".sema.toml", WARNING_FAILING_CHECK);
     dir.write("src/a.rs", "fn main() {}\n");
 
-    let run = codec_in(&["check", "src/a.rs"], &dir.path);
+    let run = sema_in(&["check", "src/a.rs"], &dir.path);
 
     assert_eq!(run.code, 2, "{}", run.stderr);
     assert!(run.stdout.is_empty(), "{}", run.stdout);
@@ -2853,14 +2846,14 @@ fn check_nonzero_exit_with_only_warnings_exits_two() {
 #[test]
 fn apply_verify_rolls_back_a_broken_check_exit() {
     let dir = TempDir::new("verify-warning-exit");
-    dir.write(".codec.toml", WARNING_FAILING_CHECK);
+    dir.write(".sema.toml", WARNING_FAILING_CHECK);
     let file = verify_target(&dir);
     let original = read(&file);
     let hash = symbol_hash(&file, "target");
     let body = "fn target() -> i32 {\n    2\n}\n";
     let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
 
-    let run = codec_stdin(&["apply", "-", "--verify"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--verify"], &yaml);
 
     assert_eq!(run.code, 2, "{}", run.stderr);
     assert_eq!(read(&file), original, "the file was not restored");
@@ -2875,7 +2868,7 @@ fn apply_verify_rolls_back_a_broken_check_exit() {
 fn apply_verify_summary_counts_filtered_rows() {
     let dir = TempDir::new("verify-filtered");
     dir.write(
-        ".codec.toml",
+        ".sema.toml",
         "[rust]\ncheck = \"printf '%s:1:1: warning: beware\\n' {file}; printf 'src/other.rs:1:1: error: elsewhere\\n'\"\n",
     );
     let file = verify_target(&dir);
@@ -2884,7 +2877,7 @@ fn apply_verify_summary_counts_filtered_rows() {
     let body = "fn target() -> i32 {\n    2\n}\n";
     let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
 
-    let run = codec_stdin(&["apply", "-", "--verify"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--verify"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_ne!(read(&file), original);
@@ -2905,7 +2898,7 @@ fn apply_verify_summary_counts_filtered_rows() {
 #[test]
 fn apply_formats_a_large_file_without_deadlock() {
     let dir = TempDir::new("formatter-large-file");
-    dir.write(".codec.toml", "[rust]\nformat = \"cat\"\n");
+    dir.write(".sema.toml", "[rust]\nformat = \"cat\"\n");
     let mut text = String::from("fn target() -> i32 {\n    1\n}\n");
     for _ in 0..60_000 {
         text.push_str("// padding padding padding padding\n");
@@ -2916,7 +2909,7 @@ fn apply_formats_a_large_file_without_deadlock() {
     let body = "fn target() -> i32 {\n    2\n}\n";
     let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
 
-    let run = codec_stdin(&["apply", "-"], &yaml);
+    let run = sema_stdin(&["apply", "-"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     let written = read(&file);
@@ -2932,14 +2925,14 @@ const APPENDING_CHECK: &str =
 #[test]
 fn apply_verify_does_not_overwrite_a_file_changed_by_the_checker() {
     let dir = TempDir::new("verify-concurrent-change");
-    dir.write(".codec.toml", APPENDING_CHECK);
+    dir.write(".sema.toml", APPENDING_CHECK);
     let file = verify_target(&dir);
     let original = read(&file);
     let hash = symbol_hash(&file, "target");
     let body = "fn target() -> i32 {\n    2\n}\n";
     let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
 
-    let run = codec_stdin(&["apply", "-", "--verify"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--verify"], &yaml);
 
     assert_eq!(
         run.code, 6,
@@ -2968,10 +2961,10 @@ check = "echo '{\"reason\":\"compiler-message\",\"message\":{\"level\":\"error\"
 #[test]
 fn check_reports_a_spanless_cargo_error() {
     let dir = TempDir::new("check-spanless");
-    dir.write(".codec.toml", SPANLESS_CHECK);
+    dir.write(".sema.toml", SPANLESS_CHECK);
     dir.write("src/a.rs", "fn main() {}\n");
 
-    let run = codec_in(&["check", "src/a.rs"], &dir.path);
+    let run = sema_in(&["check", "src/a.rs"], &dir.path);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(run.stdout, "-:0-0 error - link failed\n");
@@ -2980,14 +2973,14 @@ fn check_reports_a_spanless_cargo_error() {
 #[test]
 fn apply_verify_rolls_back_a_spanless_error() {
     let dir = TempDir::new("verify-spanless");
-    dir.write(".codec.toml", SPANLESS_CHECK);
+    dir.write(".sema.toml", SPANLESS_CHECK);
     let file = verify_target(&dir);
     let original = read(&file);
     let hash = symbol_hash(&file, "target");
     let body = "fn target() -> i32 {\n    2\n}\n";
     let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
 
-    let run = codec_stdin(&["apply", "-", "--verify"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--verify"], &yaml);
 
     assert_eq!(run.code, 7, "{}", run.stderr);
     assert!(
@@ -3000,7 +2993,7 @@ fn apply_verify_rolls_back_a_spanless_error() {
 
 #[test]
 fn check_without_paths_exits_two() {
-    let run = codec(&["check"]);
+    let run = sema(&["check"]);
 
     assert_eq!(run.code, 2, "{}", run.stderr);
     assert!(run.stderr.contains("no paths given"), "{}", run.stderr);
@@ -3010,12 +3003,12 @@ fn check_without_paths_exits_two() {
 fn check_ignores_javac_summary_and_help_lines() {
     let dir = TempDir::new("check-javac-summary");
     dir.write(
-        ".codec.toml",
+        ".sema.toml",
         "[rust]\ncheck = \"printf 'src/a.rs:2:5: error[E0308]: mismatched\\n'; printf '    expected u32\\n'; printf '1 error\\n'; printf 'src/a.rs:3:1: help: try this\\n'\"\n",
     );
     dir.write("src/a.rs", "fn main() {}\n");
 
-    let run = codec_in(&["check", "src/a.rs"], &dir.path);
+    let run = sema_in(&["check", "src/a.rs"], &dir.path);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(run.stdout.lines().count(), 1, "{}", run.stdout);
@@ -3032,12 +3025,12 @@ fn check_ignores_javac_summary_and_help_lines() {
 fn check_quotes_a_path_with_a_space() {
     let dir = TempDir::new("check-space-path");
     dir.write(
-        ".codec.toml",
+        ".sema.toml",
         "[rust]\ncheck = \"printf '%s:1:1: error: boom\\n' {file}\"\n",
     );
     dir.write("with space/a.rs", "fn main() {}\n");
 
-    let run = codec_in(&["check", "with space/a.rs"], &dir.path);
+    let run = sema_in(&["check", "with space/a.rs"], &dir.path);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
@@ -3051,14 +3044,14 @@ fn check_quotes_a_path_with_a_space() {
 fn check_directory_argument_finds_the_config() {
     let dir = generic_check_project("check-directory");
 
-    let run = codec_in(&["check", "src"], &dir.path);
+    let run = sema_in(&["check", "src"], &dir.path);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(run.stdout, "src/a.rs:2-2 error - boom\n");
 }
 
 fn refs_run(target: &str, root: &Path) -> Run {
-    codec(&[
+    sema(&[
         "refs",
         target,
         "--root",
@@ -3432,7 +3425,7 @@ fn graph_run(command: &str, target: &str, root: &Path, depth: Option<usize>) -> 
         args.push("--depth");
         args.push(depth);
     }
-    codec(&args)
+    sema(&args)
 }
 
 /// Graph rows are the non-`!` lines; the summary lines start with `!`.
@@ -3620,7 +3613,7 @@ fn callers_receiver_filter_reproduces_a_receiver_exact_query() {
     let dir = TempDir::new("callers-receiver-filter");
     let file = dir.write("Repo.java", RECEIVER_FIXTURE);
 
-    let run = codec(&[
+    let run = sema(&[
         "callers",
         &refs_target(&file, "PostingPlan.of"),
         "--root",
@@ -3644,7 +3637,7 @@ fn callers_receiver_filter_reproduces_a_receiver_exact_query() {
     );
 
     // The receiver-exact structural query agrees with the filter.
-    let found = codec(&[
+    let found = sema(&[
         "find",
         "PostingPlan.of($$$A)",
         "--in",
@@ -3671,7 +3664,7 @@ fn callers_rejects_an_empty_receiver() {
     let dir = TempDir::new("callers-empty-receiver");
     let file = dir.write("Repo.java", RECEIVER_FIXTURE);
 
-    let run = codec(&[
+    let run = sema(&[
         "callers",
         &refs_target(&file, "PostingPlan.of"),
         "--root",
@@ -3871,7 +3864,7 @@ fn refs_excludes_binding_sites_and_enclosing_shadowing() {
         "struct Thing;\nstruct Wrapper;\n\nimpl<Thing> Wrapper {\n    fn get(&self) -> Option<Thing> { None }\n}\n\nfn helper() {}\n\nfn local() {\n    let helper = || {};\n    helper();\n    struct Thing;\n    let _: Thing = Thing;\n}\n",
     );
 
-    let thing = codec(&[
+    let thing = sema(&[
         "refs",
         &format!("{}::Thing", file.display()),
         "--root",
@@ -3894,7 +3887,7 @@ fn refs_excludes_binding_sites_and_enclosing_shadowing() {
         thing.stdout
     );
 
-    let helper = codec(&[
+    let helper = sema(&[
         "refs",
         &format!("{}::helper", file.display()),
         "--root",
@@ -3926,7 +3919,7 @@ fn refs_qualified_path_is_guess_even_when_the_name_is_local() {
         "a.rs",
         "pub struct Thing;\nfn local(_: Thing) {}\nfn qualified(_: other::Thing) {}\n",
     );
-    let run = codec(&[
+    let run = sema(&[
         "refs",
         &format!("{}::Thing", file.display()),
         "--root",
@@ -3950,7 +3943,7 @@ fn refs_macro_token_is_guess() {
         "m.rs",
         "pub fn helper() {}\nfn direct() { helper(); }\nfn mac() { m!(helper); }\nmacro_rules! m { ($x:ident) => {}; }\n",
     );
-    let run = codec(&[
+    let run = sema(&[
         "refs",
         &format!("{}::helper", file.display()),
         "--root",
@@ -3974,7 +3967,7 @@ fn refs_member_accesses_are_never_exact() {
         "member.rs",
         "fn helper() {}\nfn methodish(v: Vec<i32>) { v.helper(); }\nstruct S { other: i32 }\nfn fieldish(s: S) { let _ = s.helper; }\nfn literal() -> S { S { helper: 1 } }\n",
     );
-    let run = codec(&[
+    let run = sema(&[
         "refs",
         &format!("{}::helper:1", file.display()),
         "--root",
@@ -4001,7 +3994,7 @@ fn refs_hoisted_local_item_shadows_before_its_line() {
         "hoisted.rs",
         "fn helper() -> i32 { 1 }\nfn caller() -> i32 {\n    let x = helper();\n    fn helper() -> i32 { 2 }\n    x\n}\n",
     );
-    let run = codec(&[
+    let run = sema(&[
         "refs",
         &format!("{}::helper", file.display()),
         "--root",
@@ -4024,7 +4017,7 @@ fn refs_attributes_and_extern_crates_are_not_rows() {
         "attrs.rs",
         "extern crate helper;\n#[helper]\nfn helper() {}\n",
     );
-    let run = codec(&[
+    let run = sema(&[
         "refs",
         &format!("{}::helper", file.display()),
         "--root",
@@ -4045,7 +4038,7 @@ fn refs_attributes_a_call_to_the_right_java_declarator() {
         "F.java",
         "class F {\n    static int helper() { return 1; }\n    int a = helper(), b = 1;\n}\n",
     );
-    let run = codec(&[
+    let run = sema(&[
         "refs",
         &format!("{}::F.helper", file.display()),
         "--root",
@@ -4063,7 +4056,7 @@ fn refs_enum_pattern_and_unit_struct_are_guesses() {
         "patterns.rs",
         "enum Thing { A }\nstruct Other;\nfn f(t: Thing) -> Other {\n    match t {\n        Thing::A => {}\n    }\n    let _ = Other;\n    Other\n}\n",
     );
-    let enum_run = codec(&[
+    let enum_run = sema(&[
         "refs",
         &format!("{}::Thing", file.display()),
         "--root",
@@ -4087,7 +4080,7 @@ fn refs_enum_pattern_and_unit_struct_are_guesses() {
         enum_run.stdout
     );
 
-    let struct_run = codec(&[
+    let struct_run = sema(&[
         "refs",
         &format!("{}::Other", file.display()),
         "--root",
@@ -4121,7 +4114,7 @@ fn callees_resolves_a_java_constructor_to_the_class() {
         "App.java",
         "class App {\n    App() {}\n    static App make() { return new App(); }\n}\n",
     );
-    let run = codec(&[
+    let run = sema(&[
         "callees",
         &format!("{}::App.make", file.display()),
         "--root",
@@ -4142,7 +4135,7 @@ fn graph_wrong_language_root_exits_two() {
     let dir = TempDir::new("graph-wrong-root");
     let rust = dir.write("a.rs", "fn helper() {}\n");
     let java = dir.write("B.java", "class B {}\n");
-    let run = codec(&[
+    let run = sema(&[
         "refs",
         &format!("{}::helper", rust.display()),
         "--root",
@@ -4161,7 +4154,7 @@ fn callees_with_an_empty_root_does_not_print_files_zero() {
     );
     let empty = dir.path.join("empty");
     std::fs::create_dir_all(&empty).expect("empty root");
-    let run = codec(&[
+    let run = sema(&[
         "callees",
         &format!("{}::target", file.display()),
         "--root",
@@ -4179,7 +4172,7 @@ fn refs_closure_parameter_patterns_are_bindings() {
         "closures.rs",
         "fn helper() {}\nfn f() {\n    let a = |&helper| helper;\n    let b = |mut helper| helper;\n    let c = |(helper, _)| helper;\n}\n",
     );
-    let run = codec(&[
+    let run = sema(&[
         "refs",
         &format!("{}::helper", file.display()),
         "--root",
@@ -4206,7 +4199,7 @@ fn callees_resolves_a_generic_java_constructor() {
         "Box.java",
         "class Box<T> {\n    Box() {}\n    static Box<String> make() { return new Box<String>(); }\n}\n",
     );
-    let run = codec(&[
+    let run = sema(&[
         "callees",
         &format!("{}::Box.make", file.display()),
         "--root",
@@ -4229,7 +4222,7 @@ fn refs_java_pattern_binding_is_not_a_row() {
         "P.java",
         "class Thing {}\nclass P {\n    static int f(Object o) {\n        if (o instanceof String Thing) { return Thing.length(); }\n        return 0;\n    }\n}\n",
     );
-    let run = codec(&[
+    let run = sema(&[
         "refs",
         &format!("{}::Thing", file.display()),
         "--root",
@@ -4247,7 +4240,7 @@ fn refs_java_pattern_binding_is_not_a_row() {
 
 #[test]
 fn find_declaration_pattern_carries_modifiers() {
-    let run = codec(&[
+    let run = sema(&[
         "find",
         "public class $C { $$$B }",
         "--in",
@@ -4265,7 +4258,7 @@ fn find_declaration_pattern_carries_modifiers() {
 
 #[test]
 fn find_bare_declaration_zero_match_prints_modifier_hint() {
-    let run = codec(&[
+    let run = sema(&[
         "find",
         "class $C { $$$B }",
         "--in",
@@ -4285,7 +4278,7 @@ fn find_bare_declaration_zero_match_prints_modifier_hint() {
 
 #[test]
 fn find_declaration_without_body_names_the_problem() {
-    let run = codec(&["find", "class $C", "--in", "fixtures", "--lang", "java"]);
+    let run = sema(&["find", "class $C", "--in", "fixtures", "--lang", "java"]);
     assert_eq!(run.code, 2);
     assert!(
         run.stderr
@@ -4302,7 +4295,7 @@ fn find_declaration_without_body_names_the_problem() {
 
 #[test]
 fn find_method_shape_without_body_names_the_problem() {
-    let run = codec(&["find", "$T $M($$$A)", "--in", "fixtures", "--lang", "java"]);
+    let run = sema(&["find", "$T $M($$$A)", "--in", "fixtures", "--lang", "java"]);
     assert_eq!(run.code, 2);
     assert!(
         run.stderr
@@ -4319,7 +4312,7 @@ fn find_method_shape_without_body_names_the_problem() {
 
 #[test]
 fn find_rust_visibility_hint() {
-    let run = codec(&[
+    let run = sema(&[
         "find",
         "struct $S { $$$B }",
         "--in",
@@ -4334,7 +4327,7 @@ fn find_rust_visibility_hint() {
 
 #[test]
 fn find_non_declaration_zero_match_has_no_modifier_hint() {
-    let run = codec(&["find", "zzz($A)", "--in", "fixtures/point.rs"]);
+    let run = sema(&["find", "zzz($A)", "--in", "fixtures/point.rs"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(run.stdout.is_empty(), "{}", run.stdout);
 }
@@ -4346,11 +4339,11 @@ fn init_writes_a_starter_for_detected_languages() {
     dir.write("A.java", "class A {}\n");
     let root = dir.path.to_str().expect("utf-8 path");
 
-    let run = codec(&["init", root]);
+    let run = sema(&["init", root]);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(run.stdout.contains("(java, rust)"), "{}", run.stdout);
-    let config = read(&dir.path.join(".codec.toml"));
+    let config = read(&dir.path.join(".sema.toml"));
     assert!(config.contains("[rust]"), "{config}");
     assert!(config.contains("[java]"), "{config}");
     assert!(config.contains("cargo check"), "{config}");
@@ -4367,10 +4360,10 @@ fn init_detects_only_the_languages_present() {
     dir.write("A.java", "class A {}\n");
     let root = dir.path.to_str().expect("utf-8 path");
 
-    let run = codec(&["init", root]);
+    let run = sema(&["init", root]);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
-    let config = read(&dir.path.join(".codec.toml"));
+    let config = read(&dir.path.join(".sema.toml"));
     assert!(config.contains("[java]"), "{config}");
     assert!(!config.contains("[rust]"), "{config}");
 }
@@ -4379,16 +4372,16 @@ fn init_detects_only_the_languages_present() {
 fn init_refuses_to_overwrite_without_force() {
     let dir = TempDir::new("init-existing");
     dir.write("src/a.rs", "fn a() {}\n");
-    let config_path = dir.write(".codec.toml", "old = true\n");
+    let config_path = dir.write(".sema.toml", "old = true\n");
     let root = dir.path.to_str().expect("utf-8 path");
 
-    let run = codec(&["init", root]);
+    let run = sema(&["init", root]);
 
     assert_eq!(run.code, 2, "{}", run.stderr);
     assert!(run.stderr.contains("already exists"), "{}", run.stderr);
     assert_eq!(read(&config_path), "old = true\n");
 
-    let forced = codec(&["init", root, "--force"]);
+    let forced = sema(&["init", root, "--force"]);
     assert_eq!(forced.code, 0, "{}", forced.stderr);
     let config = read(&config_path);
     assert!(config.contains("[rust]"), "{config}");
@@ -4400,11 +4393,11 @@ fn init_without_a_supported_language_writes_nothing() {
     let dir = TempDir::new("init-empty");
     let root = dir.path.to_str().expect("utf-8 path");
 
-    let run = codec(&["init", root]);
+    let run = sema(&["init", root]);
 
     assert_eq!(run.code, 1, "{}", run.stderr);
     assert!(run.stderr.contains("no supported files"), "{}", run.stderr);
-    assert!(!dir.path.join(".codec.toml").exists());
+    assert!(!dir.path.join(".sema.toml").exists());
 }
 
 #[test]
@@ -4412,10 +4405,10 @@ fn init_accepts_a_file_path() {
     let dir = TempDir::new("init-file");
     let file = dir.write("a.rs", "fn a() {}\n");
 
-    let run = codec(&["init", file.to_str().expect("utf-8 path")]);
+    let run = sema(&["init", file.to_str().expect("utf-8 path")]);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
-    assert!(dir.path.join(".codec.toml").exists());
+    assert!(dir.path.join(".sema.toml").exists());
 }
 
 #[test]
@@ -4431,20 +4424,16 @@ fn init_generated_rust_config_runs_check() {
     );
     dir.write("src/lib.rs", "pub fn a() {}\n");
     let root = dir.path.to_str().expect("utf-8 path");
-    assert_eq!(codec(&["init", root]).code, 0);
+    assert_eq!(sema(&["init", root]).code, 0);
 
-    let run = codec_in(&["check", "src/lib.rs"], &dir.path);
+    let run = sema_in(&["check", "src/lib.rs"], &dir.path);
 
     assert_eq!(
         run.code, 0,
         "stderr: {}\nstdout: {}",
         run.stderr, run.stdout
     );
-    assert!(
-        !run.stderr.contains("invalid .codec.toml"),
-        "{}",
-        run.stderr
-    );
+    assert!(!run.stderr.contains("invalid .sema.toml"), "{}", run.stderr);
 }
 
 #[test]
@@ -4456,20 +4445,16 @@ fn init_generated_java_config_runs_check() {
     let dir = TempDir::new("init-java-check");
     dir.write("A.java", "class A {}\n");
     let root = dir.path.to_str().expect("utf-8 path");
-    assert_eq!(codec(&["init", root]).code, 0);
+    assert_eq!(sema(&["init", root]).code, 0);
 
-    let run = codec_in(&["check", "A.java"], &dir.path);
+    let run = sema_in(&["check", "A.java"], &dir.path);
 
     assert_eq!(
         run.code, 0,
         "stderr: {}\nstdout: {}",
         run.stderr, run.stdout
     );
-    assert!(
-        !run.stderr.contains("invalid .codec.toml"),
-        "{}",
-        run.stderr
-    );
+    assert!(!run.stderr.contains("invalid .sema.toml"), "{}", run.stderr);
 }
 
 /// An executable stub script, so a build-tool `check` can run hermetically.
@@ -4490,7 +4475,7 @@ fn init_gradle_project_checks_with_the_build_tool() {
     dir.write("A.java", "class A {}\n");
     let root = dir.path.to_str().expect("utf-8 path");
 
-    let run = codec(&["init", root]);
+    let run = sema(&["init", root]);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
@@ -4498,11 +4483,11 @@ fn init_gradle_project_checks_with_the_build_tool() {
         "init output must state what is a guess and what to edit: {}",
         run.stdout
     );
-    let config = read(&dir.path.join(".codec.toml"));
+    let config = read(&dir.path.join(".sema.toml"));
     assert!(config.contains("./gradlew compileJava"), "{config}");
     assert!(!config.contains("javac"), "{config}");
 
-    let check = codec_in(&["check", "A.java"], &dir.path);
+    let check = sema_in(&["check", "A.java"], &dir.path);
     assert_eq!(check.code, 0, "{}", check.stderr);
     assert!(check.stdout.is_empty(), "{}", check.stdout);
 }
@@ -4516,14 +4501,14 @@ fn init_maven_project_checks_with_the_build_tool() {
     dir.write("A.java", "class A {}\n");
     let root = dir.path.to_str().expect("utf-8 path");
 
-    let run = codec(&["init", root]);
+    let run = sema(&["init", root]);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
-    let config = read(&dir.path.join(".codec.toml"));
+    let config = read(&dir.path.join(".sema.toml"));
     assert!(config.contains("./mvnw -q compile"), "{config}");
     assert!(!config.contains("javac"), "{config}");
 
-    let check = codec_in(&["check", "A.java"], &dir.path);
+    let check = sema_in(&["check", "A.java"], &dir.path);
     assert_eq!(check.code, 0, "{}", check.stderr);
     assert!(check.stdout.is_empty(), "{}", check.stdout);
 }
@@ -4534,7 +4519,7 @@ fn init_without_a_build_tool_flags_the_classpath() {
     dir.write("A.java", "class A {}\n");
     let root = dir.path.to_str().expect("utf-8 path");
 
-    let run = codec(&["init", root]);
+    let run = sema(&["init", root]);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
@@ -4543,7 +4528,7 @@ fn init_without_a_build_tool_flags_the_classpath() {
         "{}",
         run.stdout
     );
-    let config = read(&dir.path.join(".codec.toml"));
+    let config = read(&dir.path.join(".sema.toml"));
     assert!(config.contains("javac -Xlint"), "{config}");
     assert!(
         config.contains("-cp"),
@@ -4562,7 +4547,7 @@ fn init_java_text_block_repository_survives_apply_verify() {
         "interface Repo {\n    @Query(\"\"\"\n            select 1\n            \"\"\")\n    int q();\n}\n",
     );
     let root = dir.path.to_str().expect("utf-8 path");
-    assert_eq!(codec(&["init", root]).code, 0);
+    assert_eq!(sema(&["init", root]).code, 0);
 
     let body = shown_body(&file, "Repo.q").replace("select 1", "select 2");
     let yaml = transaction(&[op_yaml(
@@ -4574,7 +4559,7 @@ fn init_java_text_block_repository_survives_apply_verify() {
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-", "--verify", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--verify", "--no-fmt"], &yaml);
 
     assert_eq!(
         run.code, 0,
@@ -4595,10 +4580,10 @@ fn init_prefers_the_configured_java_formatter_over_clang_format() {
     dir.write("A.java", "class A {}\n");
     let root = dir.path.to_str().expect("utf-8 path");
 
-    let run = codec(&["init", root]);
+    let run = sema(&["init", root]);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
-    let config = read(&dir.path.join(".codec.toml"));
+    let config = read(&dir.path.join(".sema.toml"));
     let format_line = config
         .lines()
         .find(|line| line.starts_with("format = "))
@@ -4617,10 +4602,10 @@ fn init_spotless_project_does_not_get_clang_format() {
     dir.write("A.java", "class A {}\n");
     let root = dir.path.to_str().expect("utf-8 path");
 
-    let run = codec(&["init", root]);
+    let run = sema(&["init", root]);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
-    let config = read(&dir.path.join(".codec.toml"));
+    let config = read(&dir.path.join(".sema.toml"));
     let format_line = config
         .lines()
         .find(|line| line.starts_with("format = "))
@@ -4633,7 +4618,7 @@ fn init_spotless_project_does_not_get_clang_format() {
 fn apply_verify_hints_at_import_resolution_errors() {
     let dir = TempDir::new("verify-hint");
     dir.write(
-        ".codec.toml",
+        ".sema.toml",
         "[rust]\ncheck = \"printf '%s:1:1: error: package com.example does not exist\\n' {file}\"\n",
     );
     let file = verify_target(&dir);
@@ -4642,17 +4627,17 @@ fn apply_verify_hints_at_import_resolution_errors() {
     let body = "fn target() -> i32 {\n    2\n}\n";
     let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
 
-    let run = codec_stdin(&["apply", "-", "--verify"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--verify"], &yaml);
 
     assert_eq!(run.code, 7, "stdout: {}", run.stdout);
     assert!(run.stdout.contains("!hint"), "{}", run.stdout);
-    assert!(run.stdout.contains(".codec.toml"), "{}", run.stdout);
+    assert!(run.stdout.contains(".sema.toml"), "{}", run.stdout);
     assert_eq!(read(&file), original, "the file was not restored");
 }
 
 #[test]
 fn refs_java_states_the_per_language_rule() {
-    let run = codec(&[
+    let run = sema(&[
         "refs",
         "fixtures/Foo.java::Foo.total:14",
         "--root",
@@ -4674,7 +4659,7 @@ fn refs_java_states_the_per_language_rule() {
 
 #[test]
 fn refs_rust_states_the_per_language_rule() {
-    let run = codec(&[
+    let run = sema(&[
         "refs",
         "fixtures/point.rs::Point.total",
         "--root",
@@ -4691,7 +4676,7 @@ fn refs_rust_states_the_per_language_rule() {
 
 #[test]
 fn outline_typescript_lists_class_and_interface_members() {
-    let run = codec(&["outline", "fixtures/Point.ts"]);
+    let run = sema(&["outline", "fixtures/Point.ts"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(run.stdout.contains("interface Shape:1-4"), "{}", run.stdout);
     assert!(run.stdout.contains("class Point:6-18"), "{}", run.stdout);
@@ -4710,7 +4695,7 @@ fn outline_typescript_lists_class_and_interface_members() {
 
 #[test]
 fn show_typescript_resolves_method() {
-    let run = codec(&["show", "fixtures/Point.ts::Point.area"]);
+    let run = sema(&["show", "fixtures/Point.ts::Point.area"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
         run.stdout
@@ -4723,7 +4708,7 @@ fn show_typescript_resolves_method() {
 
 #[test]
 fn find_typescript_matches_a_call() {
-    let run = codec(&["find", "Number($A)", "--in", "fixtures/Point.ts"]);
+    let run = sema(&["find", "Number($A)", "--in", "fixtures/Point.ts"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
         run.stdout.contains("fixtures/Point.ts::parse:21 @"),
@@ -4735,14 +4720,14 @@ fn find_typescript_matches_a_call() {
 
 #[test]
 fn outline_tsx_lists_the_component() {
-    let run = codec(&["outline", "fixtures/App.tsx"]);
+    let run = sema(&["outline", "fixtures/App.tsx"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(run.stdout.contains("fn App():3-6"), "{}", run.stdout);
 }
 
 #[test]
 fn show_tsx_resolves_the_component() {
-    let run = codec(&["show", "fixtures/App.tsx::App"]);
+    let run = sema(&["show", "fixtures/App.tsx::App"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
         run.stdout.starts_with("fixtures/App.tsx::App:3-6 @"),
@@ -4758,7 +4743,7 @@ fn show_tsx_resolves_the_component() {
 
 #[test]
 fn find_tsx_matches_a_new_expression() {
-    let run = codec(&["find", "new Point($$$A)", "--in", "fixtures/App.tsx"]);
+    let run = sema(&["find", "new Point($$$A)", "--in", "fixtures/App.tsx"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
         run.stdout.contains("fixtures/App.tsx::App:4 @"),
@@ -4770,7 +4755,7 @@ fn find_tsx_matches_a_new_expression() {
 
 #[test]
 fn outline_javascript_lists_functions_and_classes() {
-    let run = codec(&["outline", "fixtures/tool.js"]);
+    let run = sema(&["outline", "fixtures/tool.js"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(run.stdout.contains("fn greet(name):1-3"), "{}", run.stdout);
     assert!(run.stdout.contains("class Counter:7-16"), "{}", run.stdout);
@@ -4783,7 +4768,7 @@ fn outline_javascript_lists_functions_and_classes() {
 
 #[test]
 fn show_javascript_resolves_a_method() {
-    let run = codec(&["show", "fixtures/tool.js::Counter.increment"]);
+    let run = sema(&["show", "fixtures/tool.js::Counter.increment"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
         run.stdout
@@ -4796,7 +4781,7 @@ fn show_javascript_resolves_a_method() {
 
 #[test]
 fn find_javascript_matches_a_return() {
-    let run = codec(&["find", "return $A;", "--in", "fixtures/tool.js"]);
+    let run = sema(&["find", "return $A;", "--in", "fixtures/tool.js"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     let rows: Vec<&str> = run
         .stdout
@@ -4819,7 +4804,7 @@ fn find_javascript_matches_a_return() {
 
 #[test]
 fn outline_go_uses_receiver_symbols() {
-    let run = codec(&["outline", "fixtures/point.go", "--pretty"]);
+    let run = sema(&["outline", "fixtures/point.go", "--pretty"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(run.stdout.contains("[Point.Area]"), "{}", run.stdout);
     assert!(run.stdout.contains("fn Parse"), "{}", run.stdout);
@@ -4827,7 +4812,7 @@ fn outline_go_uses_receiver_symbols() {
 
 #[test]
 fn show_go_resolves_a_receiver_method() {
-    let run = codec(&["show", "fixtures/point.go::Point.Area"]);
+    let run = sema(&["show", "fixtures/point.go::Point.Area"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
         run.stdout
@@ -4840,7 +4825,7 @@ fn show_go_resolves_a_receiver_method() {
 
 #[test]
 fn find_go_matches_a_call() {
-    let run = codec(&["find", "fmt.Sscanf($$$A)", "--in", "fixtures/point.go"]);
+    let run = sema(&["find", "fmt.Sscanf($$$A)", "--in", "fixtures/point.go"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
         run.stdout.contains("fixtures/point.go::Parse:20 @"),
@@ -4857,7 +4842,7 @@ fn find_go_matches_a_call() {
 
 #[test]
 fn tree_lists_a_mixed_language_directory() {
-    let run = codec(&["tree", "fixtures"]);
+    let run = sema(&["tree", "fixtures"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(
         run.stdout
@@ -4880,7 +4865,7 @@ fn tree_lists_a_mixed_language_directory() {
 
 #[test]
 fn langs_lists_capabilities() {
-    let run = codec(&["langs"]);
+    let run = sema(&["langs"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     let typescript = run
         .stdout
@@ -4922,7 +4907,7 @@ fn callers_rejects_a_language_without_calls() {
         run.stderr
     );
     assert!(run.stderr.contains("go"), "{}", run.stderr);
-    assert!(run.stderr.contains("codec refs"), "{}", run.stderr);
+    assert!(run.stderr.contains("sema refs"), "{}", run.stderr);
 }
 
 #[test]
@@ -4941,7 +4926,7 @@ fn apply_rejects_a_language_without_apply() {
         Some("function greet(name) {\n  return `hi ${name}`;\n}"),
         None,
     )];
-    let run = codec_stdin(&["apply", "--no-fmt"], &transaction(&ops));
+    let run = sema_stdin(&["apply", "--no-fmt"], &transaction(&ops));
 
     assert_eq!(run.code, 2, "{}", run.stderr);
     assert!(
@@ -4976,7 +4961,7 @@ fn apply_replaces_a_typescript_method_and_keeps_a_template_literal_verbatim() {
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     let expected = TS_COMPONENT.replace(
@@ -5000,7 +4985,7 @@ fn apply_inserts_a_typescript_field_with_two_space_indentation() {
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     let expected = TS_COMPONENT.replace(
@@ -5014,7 +4999,7 @@ fn apply_inserts_a_typescript_field_with_two_space_indentation() {
 fn apply_formats_typescript_through_the_configured_formatter() {
     let dir = TempDir::new("apply-typescript-format");
     dir.write(
-        ".codec.toml",
+        ".sema.toml",
         "[typescript]\nformat = \"sed 's/PLACEHOLDER/REPLACED/'\"\n",
     );
     let file = dir.write("panel.component.ts", TS_COMPONENT);
@@ -5029,7 +5014,7 @@ fn apply_formats_typescript_through_the_configured_formatter() {
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-"], &yaml);
+    let run = sema_stdin(&["apply", "-"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     let written = read(&file);
@@ -5052,7 +5037,7 @@ fn apply_deletes_a_typescript_method_without_touching_its_neighbours() {
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     let expected = TS_COMPONENT.replace(
@@ -5078,7 +5063,7 @@ fn apply_appends_a_jsx_method_to_a_tsx_class() {
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--no-fmt"], &yaml);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     let expected = source.replace(
@@ -5092,11 +5077,11 @@ fn apply_appends_a_jsx_method_to_a_tsx_class() {
 fn check_parses_tsc_diagnostics() {
     let dir = TempDir::new("check-tsc");
     dir.write(
-        ".codec.toml",
+        ".sema.toml",
         "[typescript]\ncheck = \"printf '%s(2,5): error TS2322: Type string is not assignable\\n' {file}\"\n",
     );
     dir.write("panel.component.ts", TS_COMPONENT);
-    let run = codec_in(&["check", "panel.component.ts"], &dir.path);
+    let run = sema_in(&["check", "panel.component.ts"], &dir.path);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(
@@ -5110,7 +5095,7 @@ fn check_parses_tsc_diagnostics() {
 fn apply_verify_rolls_back_on_a_tsc_style_error() {
     let dir = TempDir::new("verify-tsc");
     dir.write(
-        ".codec.toml",
+        ".sema.toml",
         "[typescript]\ncheck = \"grep -q BAD {file} && printf '%s(2,5): error TS2322: bad type\\n' {file} || true\"\n",
     );
     let file = dir.write("panel.component.ts", TS_COMPONENT);
@@ -5126,7 +5111,7 @@ fn apply_verify_rolls_back_on_a_tsc_style_error() {
         None,
     )]);
 
-    let run = codec_stdin(&["apply", "-", "--verify", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--verify", "--no-fmt"], &yaml);
 
     assert_eq!(
         run.code, 7,
@@ -5162,7 +5147,7 @@ fn apply_verify_rolls_back_on_a_real_tsc_error() {
         "tsconfig.json",
         "{\"compilerOptions\":{\"strict\":true,\"noEmit\":true,\"target\":\"ES2022\",\"module\":\"ESNext\"},\"include\":[\"math.ts\"]}\n",
     );
-    dir.write(".codec.toml", "[typescript]\ncheck = \"tsc --noEmit\"\n");
+    dir.write(".sema.toml", "[typescript]\ncheck = \"tsc --noEmit\"\n");
     let file = dir.write(
         "math.ts",
         "const value: number = 1;\n\nexport function target(): number {\n  return value;\n}\n",
@@ -5172,7 +5157,7 @@ fn apply_verify_rolls_back_on_a_real_tsc_error() {
     let body = "function target(): number {\n    return \"not a number\";\n  }";
     let yaml = transaction(&[op_yaml("replace", &file, "target", &hash, Some(body), None)]);
 
-    let run = codec_stdin(&["apply", "-", "--verify", "--no-fmt"], &yaml);
+    let run = sema_stdin(&["apply", "-", "--verify", "--no-fmt"], &yaml);
 
     assert_eq!(
         run.code, 7,
@@ -5432,7 +5417,7 @@ fn refs_typescript_finds_an_aliased_default_import() {
     );
     dir.write(
         "use.ts",
-        "import g from \"./default\";\nexport const message = g(\"codec\");\n",
+        "import g from \"./default\";\nexport const message = g(\"sema\");\n",
     );
 
     let run = refs_run(&refs_target(&target, "greet"), &dir.path);
@@ -5645,7 +5630,7 @@ fn refs_typescript_infer_mapped_and_index_names_are_bindings() {
 
 #[test]
 fn refs_typescript_returns_labelled_guess_rows() {
-    let run = codec(&["refs", "fixtures/Point.ts::Point.x", "--root", "fixtures"]);
+    let run = sema(&["refs", "fixtures/Point.ts::Point.x", "--root", "fixtures"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     let rows = refs_rows(&run.stdout);
     assert!(!rows.is_empty(), "{}", run.stdout);
@@ -5677,7 +5662,7 @@ fn refs_typescript_returns_labelled_guess_rows() {
 
 #[test]
 fn refs_go_returns_labelled_guess_rows() {
-    let run = codec(&["refs", "fixtures/point.go::Point", "--root", "fixtures"]);
+    let run = sema(&["refs", "fixtures/point.go::Point", "--root", "fixtures"]);
     assert_eq!(run.code, 0, "{}", run.stderr);
     let rows = refs_rows(&run.stdout);
     assert!(!rows.is_empty(), "{}", run.stdout);
@@ -5702,10 +5687,10 @@ fn init_detects_go_and_typescript() {
     dir.write("app.ts", "export const x = 1;\n");
     let root = dir.path.to_str().expect("utf-8 path");
 
-    let run = codec(&["init", root]);
+    let run = sema(&["init", root]);
 
     assert_eq!(run.code, 0, "{}", run.stderr);
-    let config = read(&dir.path.join(".codec.toml"));
+    let config = read(&dir.path.join(".sema.toml"));
     assert!(config.contains("[go]"), "{config}");
     assert!(config.contains("[typescript]"), "{config}");
     assert!(config.contains("go vet"), "{config}");
@@ -5714,7 +5699,7 @@ fn init_detects_go_and_typescript() {
 
 #[test]
 fn check_parse_only_accepts_all_new_languages() {
-    let run = codec(&[
+    let run = sema(&[
         "check",
         "--parse-only",
         "fixtures/Point.ts",
@@ -5731,7 +5716,7 @@ fn show_rev_matches_a_worktree_at_that_revision() {
     let fixture = revision_fixture("rev-show");
     let dir = &fixture.dir.path;
 
-    let rev = codec_in(
+    let rev = sema_in(
         &["show", "--rev", &fixture.second, "src/lib.rs::new_name"],
         dir,
     );
@@ -5750,18 +5735,18 @@ fn show_rev_matches_a_worktree_at_that_revision() {
             &fixture.second,
         ],
     );
-    let checked_out = codec_in(&["show", "src/lib.rs::new_name"], &worktree);
+    let checked_out = sema_in(&["show", "src/lib.rs::new_name"], &worktree);
     git(dir, &["worktree", "remove", "--force", worktree_text]);
     assert_eq!(rev.stdout, checked_out.stdout);
 
-    let missing = codec_in(&["show", "src/lib.rs::new_name"], dir);
+    let missing = sema_in(&["show", "src/lib.rs::new_name"], dir);
     assert_eq!(missing.code, 1, "{}", missing.stderr);
     assert!(
         missing.stderr.contains("symbol not found"),
         "{}",
         missing.stderr
     );
-    let old = codec_in(&["show", "src/lib.rs::old_name"], dir);
+    let old = sema_in(&["show", "src/lib.rs::old_name"], dir);
     assert_eq!(old.code, 0, "{}", old.stderr);
 }
 
@@ -5771,14 +5756,14 @@ fn rev_read_commands_see_the_second_commit() {
     let dir = &fixture.dir.path;
     let second = &fixture.second;
 
-    let outline = codec_in(&["outline", "--rev", second, "src/lib.rs"], dir);
+    let outline = sema_in(&["outline", "--rev", second, "src/lib.rs"], dir);
     assert_eq!(outline.code, 0, "{}", outline.stderr);
     assert!(outline.stdout.contains("new_name"), "{}", outline.stdout);
-    let working = codec_in(&["outline", "src/lib.rs"], dir);
+    let working = sema_in(&["outline", "src/lib.rs"], dir);
     assert_eq!(working.code, 0, "{}", working.stderr);
     assert!(!working.stdout.contains("new_name"), "{}", working.stdout);
 
-    let find = codec_in(
+    let find = sema_in(
         &[
             "find",
             "--rev",
@@ -5795,14 +5780,14 @@ fn rev_read_commands_see_the_second_commit() {
         "{}",
         find.stdout
     );
-    let working = codec_in(&["find", "old_name($$$A)", "--in", "src/lib.rs"], dir);
+    let working = sema_in(&["find", "old_name($$$A)", "--in", "src/lib.rs"], dir);
     assert_eq!(working.code, 0, "{}", working.stderr);
     assert!(!working.stdout.contains("new_name"), "{}", working.stdout);
 
-    let tree = codec_in(&["tree", "--rev", second, "src"], dir);
+    let tree = sema_in(&["tree", "--rev", second, "src"], dir);
     assert_eq!(tree.code, 0, "{}", tree.stderr);
     assert!(tree.stdout.contains("lib.rs (2 decls)"), "{}", tree.stdout);
-    let working = codec_in(&["tree", "src"], dir);
+    let working = sema_in(&["tree", "src"], dir);
     assert_eq!(working.code, 0, "{}", working.stderr);
     assert!(
         working.stdout.contains("lib.rs (1 decl)"),
@@ -5810,7 +5795,7 @@ fn rev_read_commands_see_the_second_commit() {
         working.stdout
     );
 
-    let refs = codec_in(
+    let refs = sema_in(
         &[
             "refs",
             "--rev",
@@ -5823,7 +5808,7 @@ fn rev_read_commands_see_the_second_commit() {
     );
     assert_eq!(refs.code, 0, "{}", refs.stderr);
     assert!(refs.stdout.contains("src/main.rs::main"), "{}", refs.stdout);
-    let working = codec_in(&["refs", "src/lib.rs::new_name", "--root", "src"], dir);
+    let working = sema_in(&["refs", "src/lib.rs::new_name", "--root", "src"], dir);
     assert_eq!(working.code, 1, "{}", working.stderr);
     assert!(
         working.stderr.contains("symbol not found"),
@@ -5831,7 +5816,7 @@ fn rev_read_commands_see_the_second_commit() {
         working.stderr
     );
 
-    let first = codec_in(&["outline", "--rev", &fixture.first, "src/lib.rs"], dir);
+    let first = sema_in(&["outline", "--rev", &fixture.first, "src/lib.rs"], dir);
     assert_eq!(first.code, 0, "{}", first.stderr);
     assert!(!first.stdout.contains("new_name"), "{}", first.stdout);
 }
@@ -5869,7 +5854,7 @@ fn rev_refs_resolves_typescript_imports_at_the_revision() {
     let second = git(&dir.path, &["rev-parse", "HEAD"]);
     git(&dir.path, &["reset", "--hard", "--quiet", &first]);
 
-    let run = codec_in(
+    let run = sema_in(
         &[
             "refs",
             "--rev",
@@ -5890,7 +5875,7 @@ fn rev_paths_resolve_from_the_current_directory_and_the_repo_root() {
     let fixture = revision_fixture("rev-paths");
     let src = fixture.dir.path.join("src");
 
-    let local = codec_in(
+    let local = sema_in(
         &["show", "--rev", &fixture.second, "lib.rs::new_name"],
         &src,
     );
@@ -5901,7 +5886,7 @@ fn rev_paths_resolve_from_the_current_directory_and_the_repo_root() {
         local.stdout
     );
 
-    let rooted = codec_in(
+    let rooted = sema_in(
         &["show", "--rev", &fixture.second, "src/lib.rs::new_name"],
         &src,
     );
@@ -5922,11 +5907,11 @@ fn rev_apply_and_rev_errors_use_the_documented_exit_codes() {
     let fixture = revision_fixture("rev-errors");
     let dir = &fixture.dir.path;
 
-    let apply = codec_in(&["apply", "--rev", &fixture.second, "-"], dir);
+    let apply = sema_in(&["apply", "--rev", &fixture.second, "-"], dir);
     assert_eq!(apply.code, 2, "{}", apply.stderr);
     assert!(apply.stderr.contains("--rev"), "{}", apply.stderr);
 
-    let missing_rev = codec_in(&["outline", "--rev", "no-such-revision", "src/lib.rs"], dir);
+    let missing_rev = sema_in(&["outline", "--rev", "no-such-revision", "src/lib.rs"], dir);
     assert_eq!(missing_rev.code, 2, "{}", missing_rev.stderr);
     assert!(
         missing_rev.stderr.contains("no-such-revision"),
@@ -5934,7 +5919,7 @@ fn rev_apply_and_rev_errors_use_the_documented_exit_codes() {
         missing_rev.stderr
     );
 
-    let missing_path = codec_in(
+    let missing_path = sema_in(
         &["outline", "--rev", &fixture.second, "src/missing.rs"],
         dir,
     );
@@ -5969,7 +5954,7 @@ fn rev_apply_and_rev_errors_use_the_documented_exit_codes() {
             "src/missing",
         ],
     ] {
-        let run = codec_in(&args, dir);
+        let run = sema_in(&args, dir);
         assert_eq!(run.code, 1, "{args:?}: {}", run.stderr);
         assert!(
             run.stderr.contains(&fixture.second),
@@ -5999,12 +5984,12 @@ fn rev_skips_a_tracked_symlink_and_rejects_it_as_a_target() {
     let second = git(&dir.path, &["rev-parse", "HEAD"]);
     git(&dir.path, &["reset", "--hard", "--quiet", &first]);
 
-    let tree = codec_in(&["tree", "--rev", &second, "src"], &dir.path);
+    let tree = sema_in(&["tree", "--rev", &second, "src"], &dir.path);
     assert_eq!(tree.code, 0, "{}", tree.stderr);
     assert!(tree.stdout.contains("lib.rs (2 decls)"), "{}", tree.stdout);
     assert!(!tree.stdout.contains("link.rs"), "{}", tree.stdout);
 
-    let find = codec_in(
+    let find = sema_in(
         &[
             "find",
             "--rev",
@@ -6027,7 +6012,7 @@ fn rev_skips_a_tracked_symlink_and_rejects_it_as_a_target() {
         vec!["show", "--rev", &second, "src/link.rs::target"],
         vec!["outline", "--rev", &second, "src/link.rs"],
     ] {
-        let run = codec_in(&args, &dir.path);
+        let run = sema_in(&args, &dir.path);
         assert_eq!(run.code, 2, "{args:?}: {}", run.stderr);
         assert!(run.stdout.is_empty(), "{args:?}: {}", run.stdout);
         assert!(run.stderr.contains("symlink"), "{args:?}: {}", run.stderr);
@@ -6038,7 +6023,7 @@ fn rev_skips_a_tracked_symlink_and_rejects_it_as_a_target() {
         );
     }
 
-    let target = codec_in(&["show", "--rev", &second, "src/lib.rs::second"], &dir.path);
+    let target = sema_in(&["show", "--rev", &second, "src/lib.rs::second"], &dir.path);
     assert_eq!(target.code, 0, "{}", target.stderr);
     assert!(target.stdout.contains("pub fn second"), "{}", target.stdout);
 }
@@ -6063,7 +6048,7 @@ fn rev_reads_a_bare_repository() {
         ],
     );
 
-    let run = codec_in(&["show", "--rev", "HEAD", "src/lib.rs::plain"], &bare_path);
+    let run = sema_in(&["show", "--rev", "HEAD", "src/lib.rs::plain"], &bare_path);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(run.stdout.contains("pub fn plain"), "{}", run.stdout);
 }
@@ -6076,7 +6061,7 @@ fn rev_mode_treats_a_colon_path_literally() {
     git(&dir.path, &["add", "."]);
     git(&dir.path, &["commit", "--quiet", "-m", "first"]);
 
-    let run = codec_in(&["outline", "--rev", "HEAD", ":magic/plain.rs"], &dir.path);
+    let run = sema_in(&["outline", "--rev", "HEAD", ":magic/plain.rs"], &dir.path);
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert!(run.stdout.contains("plain"), "{}", run.stdout);
 }
@@ -6086,11 +6071,11 @@ fn read_commands_still_work_without_a_git_repository() {
     let dir = TempDir::new("no-git-read");
     dir.write("src/lib.rs", "pub fn plain() {}\n");
 
-    let outline = codec_in(&["outline", "src/lib.rs"], &dir.path);
+    let outline = sema_in(&["outline", "src/lib.rs"], &dir.path);
     assert_eq!(outline.code, 0, "{}", outline.stderr);
     assert!(outline.stdout.contains("plain"), "{}", outline.stdout);
 
-    let rev = codec_in(&["outline", "--rev", "HEAD", "src/lib.rs"], &dir.path);
+    let rev = sema_in(&["outline", "--rev", "HEAD", "src/lib.rs"], &dir.path);
     assert_eq!(rev.code, 2, "{}", rev.stderr);
 }
 
@@ -6121,7 +6106,7 @@ fn rev_mode_does_not_touch_the_working_tree_or_index() {
         ],
     ];
     for args in commands {
-        let run = codec_in(args, dir);
+        let run = sema_in(args, dir);
         assert_eq!(run.code, 0, "{:?}: {}", args, run.stderr);
     }
 

@@ -1,47 +1,100 @@
-# codec
+# sema
 
-[![ci](https://github.com/mohamadkhani/codec/actions/workflows/ci.yml/badge.svg)](https://github.com/mohamadkhani/codec/actions/workflows/ci.yml)
+[![ci](https://github.com/mohamadkhani/sema/actions/workflows/ci.yml/badge.svg)](https://github.com/mohamadkhani/sema/actions/workflows/ci.yml)
 
-Structural code navigation and editing for agents.
+**Give a coding agent the view of code that an IDE gives a human.**
 
-An agent that reads a whole file to find one method pays for every line. `codec`
-gives it the declaration skeleton instead: names, signatures, line ranges, and a
-stable symbol path it can address later. The output is line-oriented and meant
-for a model, not for a human, though `--pretty` is there when you want to look.
+Text is a projection of code. An agent that reads a whole file to find one
+method pays for every line, then edits by replacing bytes it only partly
+understands. A human stopped working that way when editors gained
+go-to-definition, find references, completion, and refactoring. Agents mostly
+have not.
 
-**Scope: read, edit, verify, trace.** `outline`, `tree`, `show` and `find`
-read structure; `apply` writes it back through byte ranges inside a transaction;
-`check` turns compiler output into rows; `refs`, `callers` and `callees` label
-every answer `exact` or `guess`. The bet is that addressing code by symbol is
-cheaper and safer than grep-and-rewrite.
+sema gives the agent the code itself, not the text around it: declarations with
+stable symbol handles, exact byte ranges, a transactional edit protocol, and
+compiler-backed verification. The agent asks for `Foo.total`, not "line 42"; it
+edits that declaration by hash and rolls back when the project's check fails.
+
+**Read, edit, verify, trace.** `outline`, `tree`, `show`, and `find` read
+structure; `apply` writes it back inside a transaction; `check` turns compiler
+output into rows; `refs`, `callers`, and `callees` label every answer `exact`
+or `guess`. The bet is that a code-native interface is cheaper and safer than
+grep-and-rewrite.
+
+## What sema is not
+
+- **Not a chat assistant.** It does not generate code or hold a conversation.
+  It is the tool layer an agent calls.
+- **Not a language server.** There is no daemon and no project-wide index. Each
+  call parses the working tree, or the revision passed with `--rev`, and answers
+  from those bytes.
+- **Not a replacement for a codebase memory.** A memory tells an agent what a
+  system is; sema tells it what a declaration is and changes it.
+
+## sema and a codebase memory
+
+A codebase memory such as
+[codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp) builds a
+persistent knowledge graph of a repository: symbols, calls, imports,
+architecture, documentation, and infrastructure. It answers questions about the
+shape of a system across sessions and connects code to the services and files
+around it.
+
+sema is an action layer, not a memory. It keeps no index and no state between
+calls. It resolves the current source and returns the bytes that are there: this
+declaration, this range, this hash, this transaction.
+
+| | codebase memory | sema |
+|---|---|---|
+| What it keeps | a persistent graph and index | nothing; source is the index |
+| Freshness | a snapshot that must be re-indexed | the working tree or a named revision |
+| Setup | server, index build, client integration | one binary |
+| Best at | architecture, cross-service links, history, impact | exact declaration content, symbol-addressed edits, verification |
+| Write path | read-only knowledge | hash-pinned transactions, formatter, rollback |
+| Resolution | graph and optional LSP where supported | syntax-only, labelled `exact` or `guess` |
+| Scope | an indexed repository, with optional shared artifacts | one invocation over one tree or revision |
+
+They compose. Use the memory to find the area and understand how it fits; use
+sema to read the exact declaration and change it safely. The memory can say that
+`Foo.total` is called from three services; sema can show the method and apply a
+verified edit to it in the same session.
+
+## Status
+
+Reading works for Java, Rust, TypeScript, Tsx, JavaScript, and Go. Editing works
+for Java, Rust, TypeScript, and Tsx; call graphs work for Java and Rust; and
+JavaScript and Go are read-only. References are syntax-only and carry `exact`
+or `guess` labels; cross-file type resolution is not implemented. Completion,
+semantic rename, and the agent loop are not implemented yet. The roadmap is in
+[docs/PLAN.md](docs/PLAN.md).
 
 ## Install
 
-`codec` is not published on crates.io yet. Install the binary from source with
+`sema` is not published on crates.io yet. Install the binary from source with
 Rust 1.90 or newer:
 
 ```sh
-cargo install --git https://github.com/mohamadkhani/codec --locked
+cargo install --git https://github.com/mohamadkhani/sema --locked
 ```
 
 ## Build
 
 ```sh
 cargo build --release
-./target/release/codec --help
+./target/release/sema --help
 ```
 
 ## Development
 
 The repo ships a `justfile`. `just dev-install` compiles the working tree and
-puts it on `PATH` as `codec`, replacing any previous install. It also installs
-the agent skill under `skills/codec/` for OpenCode, Kilo Code, and Claude Code.
+puts it on `PATH` as `sema`, replacing any previous install. It also installs
+the agent skill under `skills/sema/` for OpenCode, Kilo Code, and Claude Code.
 
 The roadmap, invariants, and interface contract live in
 [docs/PLAN.md](docs/PLAN.md). Read that before changing behavior.
 
 ```sh
-just dev-install   # install to ~/.cargo/bin/codec and link the agent skill
+just dev-install   # install to ~/.cargo/bin/sema and link the agent skill
 just               # list recipes
 just test          # cargo test
 just lint          # cargo fmt --check + cargo clippy -D warnings
@@ -49,7 +102,7 @@ just outline fixtures/Foo.java
 just show fixtures/Foo.java::Foo.total
 ```
 
-The skill teaches an agent when to prefer codec over reading whole files, how
+The skill teaches an agent when to prefer sema over reading whole files, how
 to build a hash-pinned transaction, and which limits to state (guess labels,
 read-only languages, unsupported templates). `just install-skill` installs only
 the skill; `scripts/install-skill.sh --dry-run` shows the three links without
@@ -58,18 +111,18 @@ writing them. Existing skill directories are backed up before replacement.
 ## Commands
 
 ```sh
-codec init [PATH] [--force]
-codec langs
-codec outline <file> [--depth N] [--kind method,field,...] [--rev REV]
-codec tree [PATH] [--depth N] [--kind method,field,...] [--rev REV]
-codec show <file>::<symbol>[:LINE] [--sig] [--context N] [--rev REV]
-codec show --in <file> <symbol> [--sig] [--context N] [--rev REV]
-codec find '<pattern>' [--in PATH] [--lang java|rust|typescript|tsx|javascript|go] [--limit N] [--rev REV]
-codec apply [FILE] [--dry-run] [--verify] [--no-fmt]
-codec check [--parse-only] <path...>
-codec refs <target> [--root PATH] [--rev REV]
-codec callers <target> [--depth N] [--root PATH] [--receiver NAME]
-codec callees <target> [--depth N] [--root PATH]
+sema init [PATH] [--force]
+sema langs
+sema outline <file> [--depth N] [--kind method,field,...] [--rev REV]
+sema tree [PATH] [--depth N] [--kind method,field,...] [--rev REV]
+sema show <file>::<symbol>[:LINE] [--sig] [--context N] [--rev REV]
+sema show --in <file> <symbol> [--sig] [--context N] [--rev REV]
+sema find '<pattern>' [--in PATH] [--lang java|rust|typescript|tsx|javascript|go] [--limit N] [--rev REV]
+sema apply [FILE] [--dry-run] [--verify] [--no-fmt]
+sema check [--parse-only] <path...>
+sema refs <target> [--root PATH] [--rev REV]
+sema callers <target> [--depth N] [--root PATH] [--receiver NAME]
+sema callees <target> [--depth N] [--root PATH]
 ```
 
 Global flag: `--pretty` adds indentation hints, full symbol paths, and line
@@ -83,18 +136,18 @@ whenever `NO_COLOR` is set. Agent output never carries ANSI codes.
 `outline`, `tree`, `show`, `find`, and `refs` accept `--rev <revision>`, where
 the revision is any commit-ish expression `git rev-parse` accepts: a commit
 hash, branch, tag, `HEAD~2`, or a pull-request head. The default is the working
-tree, and without `--rev` codec does not require a git repository. Revision
+tree, and without `--rev` sema does not require a git repository. Revision
 mode also works in a bare repository.
 
 ```sh
-codec show --rev HEAD~1 'src/main.rs::main'
-codec outline --rev origin/main src
-codec find --rev HEAD~1 'fn main() { $$$B }' --in src
-codec tree --rev HEAD~1 src --depth 1
-codec refs --rev HEAD~1 'src/main.rs::main' --root src
+sema show --rev HEAD~1 'src/main.rs::main'
+sema outline --rev origin/main src
+sema find --rev HEAD~1 'fn main() { $$$B }' --in src
+sema tree --rev HEAD~1 src --depth 1
+sema refs --rev HEAD~1 'src/main.rs::main' --root src
 ```
 
-Revision mode is read-only. codec reads blobs with `git cat-file` and file lists
+Revision mode is read-only. sema reads blobs with `git cat-file` and file lists
 with `git ls-tree`; it never checks out, never writes, and never touches the
 working tree or index. Hashes come from the blob text at that revision. Paths
 may be relative to the current directory or to the repository root, and symbol
@@ -110,12 +163,12 @@ read as raw bytes; on other platforms a non-UTF-8 path is converted lossily.
 A missing revision exits 2 and names it; a path that does not exist at that
 revision exits 1. `apply` is working-tree-only and rejects `--rev` with exit 2;
 `check`, `callers`, and `callees` do not take it. Rev-mode read commands do not
-need `.codec.toml`.
+need `.sema.toml`.
 
 ### langs
 
 ```sh
-$ codec langs
+$ sema langs
 java:java inspect,find,apply,refs,calls
 rust:rs inspect,find,apply,refs,calls
 typescript:ts,mts,cts inspect,find,apply,refs
@@ -143,20 +196,20 @@ not implemented for them, and JavaScript has no formatter or multiline-literal
 handling. `find`, `outline`, `tree`, `show`, and `refs` work for all six.
 
 JSX in a `.js` file is not a supported path. `.jsx` is not a mapped extension,
-and codec does no JSX-specific handling in JavaScript. The bundled JavaScript
+and sema does no JSX-specific handling in JavaScript. The bundled JavaScript
 grammar parses simple JSX without errors, so a `.js` file may not carry
 `!errors`; do not rely on that. Use `.tsx` for components.
 
 ### init
 
 ```sh
-$ codec init
-wrote .codec.toml (java, rust)
-check and format are guesses (detected: Gradle build (build.gradle.kts), google-java-format); edit them in .codec.toml
+$ sema init
+wrote .sema.toml (java, rust)
+check and format are guesses (detected: Gradle build (build.gradle.kts), google-java-format); edit them in .sema.toml
 ```
 
 `init` detects the supported languages under `PATH` (default `.`) and writes a
-starter `.codec.toml` with a `check` and `format` command for each detected
+starter `.sema.toml` with a `check` and `format` command for each detected
 language. Every command is a guess from the build files at or above the target,
 every guess is labelled in a comment saying what it assumed and what to edit,
 and the second output line names the detections.
@@ -167,7 +220,7 @@ and the second output line names the detections.
 |---|---|---|
 | java | `gradlew` or `build.gradle(.kts)` | `./gradlew compileJava --console=plain -q` (`gradle` without the wrapper); whole-project, `{file}` is unavailable |
 | java | `mvnw` or `pom.xml` | `./mvnw -q compile` (`mvn` without the wrapper); whole-project, `{file}` is unavailable |
-| java | no build tool | `javac -Xlint:all -d target/codec-check {file}`; one file has no classpath, so imports fail — the comment says to add `-cp` or the project's build command |
+| java | no build tool | `javac -Xlint:all -d target/sema-check {file}`; one file has no classpath, so imports fail — the comment says to add `-cp` or the project's build command |
 | rust | — | `cargo check --quiet --message-format=json` |
 | typescript, tsx | — | `npx tsc --noEmit` |
 | javascript | — | `npx eslint .` |
@@ -178,9 +231,9 @@ and the second output line names the detections.
 | Detected | `format` |
 |---|---|
 | `google-java-format`, `googleJavaFormat`, or `fmt-maven-plugin` in the build | google-java-format, driven through a temp file because the CLI reads files, not stdin; its CLI must be on `PATH` |
-| `spotless` in the build | `cat`: Spotless reformats in place and cannot be codec's stdin/stdout `format`, so the body passes through unchanged instead of falling back to clang-format. Format with the project's spotless task after `apply`, or use `apply --no-fmt` |
+| `spotless` in the build | `cat`: Spotless reformats in place and cannot be sema's stdin/stdout `format`, so the body passes through unchanged instead of falling back to clang-format. Format with the project's spotless task after `apply`, or use `apply --no-fmt` |
 | `.clang-format` | `clang-format -style=file`, which reads it |
-| none | clang-format with codec's built-in 4-space style; the comment says it is a fallback to replace |
+| none | clang-format with sema's built-in 4-space style; the comment says it is a fallback to replace |
 
 Rust uses `rustfmt`, which reads the nearest `rustfmt.toml`; Go uses `gofmt`;
 TypeScript, Tsx, and JavaScript use `prettier --stdin-filepath {file}`, which
@@ -190,12 +243,12 @@ unresolved imports or a missing classpath rather than bad syntax.
 
 An existing file is never overwritten without `--force` (exit 2). If no
 supported file is found, `init` writes nothing and exits 1. It creates only
-`.codec.toml`.
+`.sema.toml`.
 
 ### outline
 
 ```sh
-$ codec outline fixtures/Foo.java
+$ sema outline fixtures/Foo.java
 fixtures/Foo.java @3e798411
 class Foo:6-31
   field count: int:7
@@ -213,13 +266,13 @@ First line is the file and its content hash. Each row is
 appear, so the cost of an outline grows with the number of declarations, not
 with the size of their implementations.
 
-If the file does not parse cleanly, `codec` still prints what it found and adds
+If the file does not parse cleanly, `sema` still prints what it found and adds
 a final `!errors: N` row.
 
 ### tree
 
 ```sh
-$ codec tree fixtures
+$ sema tree fixtures
 fixtures @ 7 files, 44 decls, 2 errors
   App.tsx (1 decl)
     fn App():3-6
@@ -267,7 +320,7 @@ claim about who calls whom; see the roadmap for that.
 ### show
 
 ```sh
-$ codec show fixtures/Foo.java::Foo.total:22
+$ sema show fixtures/Foo.java::Foo.total:22
 fixtures/Foo.java::Foo.total:22-24 @382-477 #0c812077
 public int total(List<Integer> items, int offset) {
         return total(items) + offset;
@@ -285,7 +338,7 @@ lines with `N` extra lines on each side.
 ### find
 
 ```sh
-$ codec find 'total($A)' --in fixtures/Foo.java
+$ sema find 'total($A)' --in fixtures/Foo.java
 fixtures/Foo.java::Foo.total:23 @449-461
   total(items)
 ```
@@ -303,10 +356,10 @@ starts at column 0, and a multi-line body stays readable.
 Drop the ` @...` suffix and the header is a `show` target:
 
 ```sh
-$ codec find 'sum += $X' --in fixtures/Foo.java --limit 1
+$ sema find 'sum += $X' --in fixtures/Foo.java --limit 1
 fixtures/Foo.java::Foo.total:17 @331-339
   sum += x
-$ codec show fixtures/Foo.java::Foo.total:17
+$ sema show fixtures/Foo.java::Foo.total:17
 fixtures/Foo.java::Foo.total:14-20 @228-376
 public int total(List<Integer> items) {
 ...
@@ -374,13 +427,13 @@ ops:
           return total(items) + offset + 1;
       }
 YAML
-$ codec apply /tmp/edit.yaml --dry-run
+$ sema apply /tmp/edit.yaml --dry-run
 --- /tmp/Foo.java
 +++ /tmp/Foo.java
 @@ -20,7 +20,7 @@
 ...
 !dry-run: 1 op(s), 1 file(s); nothing written
-$ codec apply /tmp/edit.yaml
+$ sema apply /tmp/edit.yaml
 applied /tmp/Foo.java @ae62657a
 ```
 
@@ -419,7 +472,7 @@ meanwhile. Writes go through a temporary file and a rename; a failure restores
 files already written and exits 6.
 
 `--dry-run` prints a unified diff and writes nothing. Formatting runs by
-default: a `format` command from `.codec.toml` if one is configured, otherwise
+default: a `format` command from `.sema.toml` if one is configured, otherwise
 `rustfmt` for Rust with the nearest `rustfmt.toml`, `clang-format` for Java
 with the nearest `.clang-format` or a built-in 4-space style, or `prettier`
 for TypeScript and Tsx with the nearest prettier config. A missing formatter
@@ -440,22 +493,22 @@ No op resolves names across files.
 
 `apply` is available for Java, Rust, TypeScript, and Tsx. JavaScript and Go
 exit 2 with `missing capability: apply`; JavaScript has no formatter or
-multiline-literal handling. `codec langs` reports this. A TypeScript template
+multiline-literal handling. `sema langs` reports this. A TypeScript template
 literal and a Java text block keep their own lines byte for byte when a body is
 inserted, and a JSX block keeps its relative indentation.
 
 ### check
 
 ```sh
-$ codec check --parse-only fixtures/broken.rs
+$ sema check --parse-only fixtures/broken.rs
 fixtures/broken.rs:5-7 error parse syntax error
-$ codec check src
+$ sema check src
 src/main.rs:1-1 error E0308 mismatched types
 ```
 
 Each row is `path:start-end severity code message`. `--parse-only` walks the
 tree-sitter tree and needs no project setup. Without it, the language's `check`
-command from `.codec.toml` runs, and its cargo JSON or
+command from `.sema.toml` runs, and its cargo JSON or
 `path:line[:col]: severity: message` output becomes rows. Raw compiler text,
 source snippets, and box drawing never reach stdout.
 
@@ -465,10 +518,10 @@ directory, and a unique suffix among the requested files, so a cargo workspace
 member works. A diagnostic with no location is printed as `-:0-0`. Exit 0
 means the check ran, not that it was clean: errors are rows. Exit 2 means the
 configuration or the tool failed, including a non-zero exit with no error row.
-Configured diagnostics are printed relative to the `.codec.toml` directory.
+Configured diagnostics are printed relative to the `.sema.toml` directory.
 
 `--parse-only` supports all six languages. Configured checking works for any
-language with a `[<name>]` section in `.codec.toml`; `codec init` writes
+language with a `[<name>]` section in `.sema.toml`; `sema init` writes
 starters for the languages it detects. Cargo JSON, `path:line[:col]:` rows,
 and TypeScript's `path(line,col): error TSxxxx:` rows are parsed.
 
@@ -479,8 +532,8 @@ Tsx today.
 
 ## Configuration
 
-`.codec.toml` names the per-language commands. Sections are `[java]`,
-`[rust]`, `[typescript]`, `[tsx]`, `[javascript]`, and `[go]`. `codec init`
+`.sema.toml` names the per-language commands. Sections are `[java]`,
+`[rust]`, `[typescript]`, `[tsx]`, `[javascript]`, and `[go]`. `sema init`
 writes a starter for the languages it finds; edit the commands for the
 project's build. Discovery walks up from the target file (or the first
 requested path) to the filesystem root:
@@ -496,13 +549,13 @@ once per file. `format` reads the new content on stdin, writes the formatted
 content on stdout, runs from the target's directory, and may use `{file}`.
 Both are optional; for Java and Rust, without `format`, the built-in formatter
 path is used. A missing command or tool is a usage error (exit 2). This
-repository's own `.codec.toml` is the example above. Only Rust has a check
+repository's own `.sema.toml` is the example above. Only Rust has a check
 command here; use `--parse-only` for the other languages in this repository.
 
 ### refs
 
 ```sh
-$ codec refs src/handle.rs::declarations --root src
+$ sema refs src/handle.rs::declarations --root src
 src/apply.rs::direct_child:721 @25126-25138 guess
 src/call.rs::run_callees:130 @4685-4697 guess
 ...
@@ -530,7 +583,7 @@ labels; `!errors` and `!skipped` mark files whose references may be missing.
 
 TypeScript and Tsx add a real module-resolution step. Each importing file
 resolves against its own nearest `tsconfig.json`, cached by directory, so a
-monorepo's projects cannot borrow each other's aliases. codec reads `baseUrl`
+monorepo's projects cannot borrow each other's aliases. sema reads `baseUrl`
 and `paths`, chooses exactly one `paths` entry (an exact key, otherwise the
 longest prefix before `*`, then the longest key), and resolves relative and
 alias specifiers to candidate files (`.ts`, `.tsx`, `.mts`, `.cts`, and
@@ -570,7 +623,7 @@ uses, and vice versa. Cross-language references are not scanned.
 ### callers / callees
 
 ```sh
-$ codec callers src/handle.rs::declarations --root src --depth 2
+$ sema callers src/handle.rs::declarations --root src --depth 2
 src/apply.rs::direct_child:756 @26645-26657 guess on handle
 src/apply.rs::missing_target:783 @27663-27675 guess on handle
 ...
@@ -586,7 +639,7 @@ the first. Every row carries the receiver spelled at the call site
 lists calls inside the target:
 
 ```sh
-$ codec callees src/handle.rs::resolve_all --root src
+$ sema callees src/handle.rs::resolve_all --root src
 src/handle.rs::resolve_all:67 @2063-2075 exact -> src/handle.rs::declarations:46
 src/handle.rs::resolve_all:68 @2090-2099 guess -> into_iter
 ...
@@ -599,7 +652,7 @@ named `of` answers for every `of(` call whatever its receiver (`List.of`,
 `NAME` and reports how many rows it dropped, and without the filter the
 summary groups rows by receiver (`; receivers: ...`, unqualified calls as
 `-`) so a noisy answer is visible as such. A receiver-exact query belongs to
-`find`: `codec find 'PostingPlan.of($$$A)' --lang java` matches the receiver
+`find`: `sema find 'PostingPlan.of($$$A)' --lang java` matches the receiver
 structurally and answers "who calls exactly this method" today.
 
 `--depth` defaults to 1. `callees` resolves a callee only inside the target's
@@ -667,7 +720,7 @@ Two real files, full text versus `outline`. Token counts are estimated as
 | `clap_builder/src/builder/command.rs` (5296 lines) | ~45.2k tok | ~4.3k tok | 10x |
 | `tree-sitter/binding_rust/lib.rs` (4153 lines) | ~37.5k tok | ~5.6k tok | 6x |
 
-The same holds at project level. `codec tree src --depth 2` on this repo's own
+The same holds at project level. `sema tree src --depth 2` on this repo's own
 `src/` costs ~5.3k tokens against ~44.7k for the fifteen source files.
 
 `find` was measured the same way: one query over a whole corpus, counting only
@@ -694,7 +747,7 @@ against 566, so small files see no saving. Applying to the 180 KB file takes
 1 ms and 12 ms.
 
 `check` replaces compiler prose with rows. For a type error, `cargo check`
-prints 416 bytes including the source snippet and box drawing; codec prints one
+prints 416 bytes including the source snippet and box drawing; sema prints one
 45-byte row, 9x smaller. `check src` on this repository takes 0.47 s warm with
 cargo JSON and 0.02 s with `--parse-only`. `apply --verify` adds the check's
 cost: about 2 ms for a shell check and about 0.45 s when the check is
@@ -723,7 +776,7 @@ host:
 | | Before #16 | After #16 |
 |---|---|---|
 | Clean release build | 38.691 s | 31.450 s |
-| `target/release/codec` | 7,785,648 B | 11,337,744 B |
+| `target/release/sema` | 7,785,648 B | 11,337,744 B |
 
 The binary grew by 3,552,096 bytes (+45.6%) for the four grammars. Build time is
 a single sample and varies with machine load; it did not regress in this run.

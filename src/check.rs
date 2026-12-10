@@ -145,7 +145,7 @@ pub fn require_configured(paths: &[PathBuf]) -> Result<()> {
     require_commands(&groups_by_language(paths), &located)
 }
 
-/// The nearest `.codec.toml` for the requested paths.
+/// The nearest `.sema.toml` for the requested paths.
 ///
 /// Only the paths decide where the project is. Falling back to the caller's
 /// directory would let a target outside any project verify against a different
@@ -661,7 +661,7 @@ fn generic_diagnostic(line: &str) -> Option<Parsed> {
 }
 
 /// TypeScript's checker prints `path(line,col): severity CODE: message`.
-/// The column is dropped, because codec rows are line ranges.
+/// The column is dropped, because sema rows are line ranges.
 fn tsc_diagnostic(line: &str) -> Option<Parsed> {
     let (path, rest) = line.trim_start().split_once('(')?;
     let (position, rest) = rest.split_once("): ")?;

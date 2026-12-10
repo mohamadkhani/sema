@@ -1,6 +1,6 @@
 # 0009 — TypeScript module labels supersede the cross-file guess rule
 
-Date: 2026-11-22. On top of `codec@7c4a1ea`.
+Date: 2026-11-22. On top of `sema@7c4a1ea`.
 Source: the TypeScript module label request and its review.
 
 ## Context
@@ -55,7 +55,7 @@ TypeScript chooses exactly one `paths` entry:
    wins.
 3. A tie on the prefix is broken by the longer pattern key.
 
-After choosing that entry, codec tries its target array in order. If no target
+After choosing that entry, sema tries its target array in order. If no target
 resolves, the specifier fails: it does not fall back to a less specific pattern
 and does not then try `baseUrl`. A miss is a `guess`, not a second chance. The
 old behaviour tried every matching pattern until a file existed, which could

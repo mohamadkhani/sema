@@ -1,4 +1,4 @@
-//! Project configuration from `.codec.toml`.
+//! Project configuration from `.sema.toml`.
 //!
 //! The file names the per-language check and format commands. Every field is
 //! optional; an unknown key is a usage error so a typo never silently disables
@@ -13,7 +13,7 @@ use serde::Deserialize;
 use crate::fail::{Failure, Result, USAGE};
 use crate::lang::Lang;
 
-pub const FILE_NAME: &str = ".codec.toml";
+pub const FILE_NAME: &str = ".sema.toml";
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -45,7 +45,7 @@ pub struct LanguageConfig {
 
 impl Config {
     /// Walk up from `start` to the filesystem root and return the first
-    /// `.codec.toml`, together with the directory that anchors its relative
+    /// `.sema.toml`, together with the directory that anchors its relative
     /// paths.
     pub fn find(start: &Path) -> Result<Option<Located>> {
         // Relative paths are relative to the process cwd; canonicalize before
@@ -106,7 +106,7 @@ pub struct Located {
     pub config: Config,
     /// Absolute directory holding the file; relative command paths resolve here.
     pub dir: PathBuf,
-    /// The `.codec.toml` path itself.
+    /// The `.sema.toml` path itself.
     pub path: PathBuf,
 }
 

@@ -2,7 +2,7 @@ package demo;
 
 import java.util.List;
 
-/** Example fixture for the codec M0 slice. */
+/** Example fixture for the sema M0 slice. */
 public class Foo {
     private int count;
     private String name, label;

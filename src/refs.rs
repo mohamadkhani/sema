@@ -2,7 +2,7 @@
 //!
 //! # What `exact` means
 //!
-//! `codec` has no name or type resolution. A row is `exact` only when all of
+//! `sema` has no name or type resolution. A row is `exact` only when all of
 //! the following hold, and `guess` otherwise:
 //!
 //! 1. The reference is in the same file as the target declaration. A

@@ -1,4 +1,4 @@
-# codec — project plan
+# sema — project plan
 
 Status as of 2026-11-22, after M4 (`172c040`, `10bcfa7`), the pattern-dialect
 follow-up (`837aee5`), `init` (`e7b6dde`), the Java label decision (`0667c4d`),
@@ -8,8 +8,8 @@ on a branch and through a pull request.
 
 ## 1. What this is
 
-`codec` is a structural navigation and editing layer for coding agents. Instead
-of an agent reading a whole file to change one method, `codec` hands it the
+`sema` is a structural navigation and editing layer for coding agents. Instead
+of an agent reading a whole file to change one method, `sema` hands it the
 declaration skeleton, a symbol path, and an exact byte range.
 
 The bet: for structured languages, an agent that addresses code by symbol
@@ -44,18 +44,18 @@ them needs an explicit decision recorded in `docs/`, not a quiet edit.
 Commands implemented today:
 
 ```
-codec langs
-codec outline <file> [--depth N] [--kind k1,k2] [--rev REV]
-codec tree [PATH] [--depth N] [--kind k1,k2] [--rev REV]
-codec show <file>::<symbol>[:LINE] [--sig] [--context N] [--rev REV]
-codec show --in <file> <symbol> [--sig] [--context N] [--rev REV]
-codec find '<pattern>' [--in PATH] [--lang java|rust|typescript|tsx|javascript|go] [--limit N] [--rev REV]
-codec apply [FILE] [--dry-run] [--verify] [--no-fmt]
-codec check [--parse-only] <path...>
-codec refs <target> [--root PATH] [--rev REV]
-codec init [PATH] [--force]
-codec callers <target> [--depth N] [--root PATH]
-codec callees <target> [--depth N] [--root PATH]
+sema langs
+sema outline <file> [--depth N] [--kind k1,k2] [--rev REV]
+sema tree [PATH] [--depth N] [--kind k1,k2] [--rev REV]
+sema show <file>::<symbol>[:LINE] [--sig] [--context N] [--rev REV]
+sema show --in <file> <symbol> [--sig] [--context N] [--rev REV]
+sema find '<pattern>' [--in PATH] [--lang java|rust|typescript|tsx|javascript|go] [--limit N] [--rev REV]
+sema apply [FILE] [--dry-run] [--verify] [--no-fmt]
+sema check [--parse-only] <path...>
+sema refs <target> [--root PATH] [--rev REV]
+sema init [PATH] [--force]
+sema callers <target> [--depth N] [--root PATH]
+sema callees <target> [--depth N] [--root PATH]
 ```
 
 The read commands (`outline`, `show`, `find`, `tree`, `refs`) accept `--rev
@@ -79,9 +79,9 @@ TypeScript rule is in
 the same-file rule for Java and Rust is in
 [`decisions/0005-reference-labels.md`](decisions/0005-reference-labels.md).
 
-Checks and formatters come from `.codec.toml`, discovered upward from the
+Checks and formatters come from `.sema.toml`, discovered upward from the
 target file or the first requested path. Both commands are optional; a missing
-command or tool is a usage error. `codec init [PATH] [--force]` writes a starter
+command or tool is a usage error. `sema init [PATH] [--force]` writes a starter
 for the languages under PATH; it refuses an existing file without `--force` and
 writes nothing when no supported file is found. This repository's file
 configures Rust `check = "cargo check --quiet --message-format=json"` and a
@@ -179,7 +179,7 @@ previous one's acceptance criteria are met and recorded.
 - One registry row per language; `SupportLang` is the parser and matcher.
 - Added TypeScript, Tsx, JavaScript, and Go with declaration profiles and
   fixtures.
-- `codec langs` prints extensions and capabilities; unsupported capabilities
+- `sema langs` prints extensions and capabilities; unsupported capabilities
   exit 2 naming them.
 - `outline`/`tree`/`show`/`find`/`refs` work for all six. Go receiver methods
   are addressed as `Type.Method`.
@@ -218,7 +218,7 @@ are recorded in
 
 Acceptance, all met:
 
-- `codec find 'total($A)' --in fixtures/Foo.java` prints
+- `sema find 'total($A)' --in fixtures/Foo.java` prints
   `fixtures/Foo.java::Foo.total:23 @449-461` and the matched text. Removing the
   ` @...` suffix leaves a header `show` accepts.
 - Patterns compile per language. A bad pattern exits 2, including a syntax
@@ -244,7 +244,7 @@ model are recorded in
 
 Acceptance, all met:
 
-- `codec apply` takes a YAML `ops:` list of `replace`, `insert_before`,
+- `sema apply` takes a YAML `ops:` list of `replace`, `insert_before`,
   `insert_after`, `append_child`, `insert_child`, and `delete`. Each target is
   a handle plus the 8-hex declaration hash printed by `show`; edits use byte
   ranges, never line numbers.
@@ -271,15 +271,15 @@ A Java multi-declarator field must be edited as a whole.
 
 ### M3 — verification loop (done)
 
-- `codec check [--parse-only] <path...>` prints rows of
+- `sema check [--parse-only] <path...>` prints rows of
   `path:start-end severity code message`. `--parse-only` walks the tree-sitter
   tree; configured mode runs the language's `check` command and parses cargo
   JSON, `path:line[:col]: severity: message`, or TypeScript's
   `path(line,col): error TSxxxx: message` output.
-- `codec apply --verify` runs that check after writing, prints the diff and the
+- `sema apply --verify` runs that check after writing, prints the diff and the
   diagnostics together, and restores every file when an error is reported
   (exit 7). Warnings and notes keep the edit.
-- Per-language `check` and `format` commands come from `.codec.toml`; a missing
+- Per-language `check` and `format` commands come from `.sema.toml`; a missing
   command or tool is a usage error. Configured formatters read stdin and write
   stdout, so `--dry-run` still writes nothing.
 - Diagnostics are limited to the requested files; `!filtered` counts the rest.
@@ -287,7 +287,7 @@ A Java multi-declarator field must be edited as a whole.
   paths and spanless cargo errors are attributed rather than dropped.
 - A checker that exits non-zero without an error row is a tool failure. A file
   changed during verification is not overwritten on rollback (exit 6).
-- For a type error, `cargo check` prints 416 bytes against codec's 45-byte row
+- For a type error, `cargo check` prints 416 bytes against sema's 45-byte row
   (9x). `check src` takes 0.47 s warm with cargo JSON and 0.02 s with
   `--parse-only`. `apply --verify` adds about 2 ms for a shell check or about
   0.45 s for `cargo check`.
@@ -305,7 +305,7 @@ and the call-graph contract are recorded in
 
 Acceptance, all met:
 
-- `codec refs <target>` lists sites that use the name, excluding the
+- `sema refs <target>` lists sites that use the name, excluding the
   declaration, imports, attributes, and binding sites. Every row is `exact` or
   `guess`; the summary counts both.
 - `exact` requires the narrow same-file rule: target is a type or top-level
@@ -373,7 +373,7 @@ operations with raw code bodies and per-declaration hashes. See
 Macros will expand to these operations when added.
 
 Decided on 2026-11-17: checks and formatters are per-language commands in
-`.codec.toml`; `check` exits 0 when it ran, and `apply --verify` rolls back on
+`.sema.toml`; `check` exits 0 when it ran, and `apply --verify` rolls back on
 error diagnostics. See
 [`decisions/0003-verification-loop.md`](decisions/0003-verification-loop.md).
 

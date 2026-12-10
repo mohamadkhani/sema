@@ -1,6 +1,6 @@
-# 0003 — Verification loop and `.codec.toml`
+# 0003 — Verification loop and `.sema.toml`
 
-Date: 2026-11-17. As of `codec@bd274bc` (check landed in `646a0bc`).
+Date: 2026-11-17. As of `sema@bd274bc` (check landed in `646a0bc`).
 Source: milestone M3 in [PLAN.md](../PLAN.md).
 
 ## Context
@@ -12,7 +12,7 @@ context, and it had to make a failed check undo the edit.
 
 ## Configuration
 
-Checks and formatters are per-language commands in `.codec.toml`:
+Checks and formatters are per-language commands in `.sema.toml`:
 
 ```toml
 [rust]
@@ -21,7 +21,7 @@ format = "rustfmt --edition 2024 --emit stdout"
 ```
 
 - Discovery walks up from the target file (or the first requested path) to the
-  filesystem root and takes the first `.codec.toml`. Unknown keys are a usage
+  filesystem root and takes the first `.sema.toml`. Unknown keys are a usage
   error, so a typo cannot silently disable a command.
 - `check` runs from the config's directory through `sh -c`. It may contain
   `{file}` to run once per file; without it, it runs once.
@@ -32,12 +32,12 @@ format = "rustfmt --edition 2024 --emit stdout"
 - Both fields are optional. Without `format`, the built-in rustfmt/clang-format
   path from M2 remains. A missing command or tool is a usage error (exit 2),
   never a panic.
-- This repository's own `.codec.toml` configures Rust check and format. Java has
+- This repository's own `.sema.toml` configures Rust check and format. Java has
   no check command here; `--parse-only` covers it.
 
 ## `check`
 
-`codec check [--parse-only] <path...>` prints one row per diagnostic:
+`sema check [--parse-only] <path...>` prints one row per diagnostic:
 
 ```
 src/main.rs:1-1 error E0308 mismatched types
@@ -57,7 +57,7 @@ src/main.rs:1-1 error E0308 mismatched types
 - Exit 0 means the check ran, not that it was clean. Errors are rows. Exit 2
   means the config or tool failed. This lets an agent consume a report without
   treating "the compiler found something" as tool failure.
-- Configured rows are relative to the `.codec.toml` directory. Parse-only rows
+- Configured rows are relative to the `.sema.toml` directory. Parse-only rows
   use the path as discovered, like `find` and `tree`.
 
 ## `apply --verify`
@@ -79,9 +79,9 @@ src/main.rs:1-1 error E0308 mismatched types
 
 ## Measurements
 
-On 2026-11-17, as of `codec@bd274bc`:
+On 2026-11-17, as of `sema@bd274bc`:
 
-| Case | Raw | Codec |
+| Case | Raw | Sema |
 |---|---|---|
 | One type error (`E0308`) | 416 B of cargo prose | 45 B, one row |
 | `check src` on this repository | - | 0.47 s warm, 0 rows |
@@ -89,14 +89,14 @@ On 2026-11-17, as of `codec@bd274bc`:
 | `apply --verify` with a shell check | 2 ms without verify | 4-9 ms |
 | `apply --verify` with `cargo check` | 2 ms without verify | about 0.45 s |
 
-The compiler row is 9x smaller. The time cost is the tool's: codec adds process
+The compiler row is 9x smaller. The time cost is the tool's: sema adds process
 handling and parsing, not a second compiler.
 
 ## Consequences
 
 - An agent can read a diff and a diagnostic list in one response, then decide
   whether to retry. A failed verification leaves the tree as it was.
-- A project without `.codec.toml` can still use `--parse-only`, but not
+- A project without `.sema.toml` can still use `--parse-only`, but not
   `--verify`.
 - The transaction uses one config, taken from the first changed file. A
   transaction spanning projects with different configs is not supported.

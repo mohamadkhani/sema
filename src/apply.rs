@@ -16,7 +16,7 @@
 //! first line, is re-indented to the target, so `show` output re-applies with
 //! an empty diff.
 //!
-//! Formatting uses the command `format` from the nearest `.codec.toml` when
+//! Formatting uses the command `format` from the nearest `.sema.toml` when
 //! one is configured for the file's language; otherwise the built-in
 //! `rustfmt` / `clang-format` path runs. A configured formatter reads the new
 //! file content on stdin and writes the formatted content on stdout. It runs
@@ -382,7 +382,7 @@ fn verify_written(
         .any(|row| looks_like_resolution_error(&row.message))
     {
         out.push_str(
-            "!hint: some errors look like unresolved imports or a missing classpath, not bad syntax; if check needs the project's dependencies or -cp, edit check in .codec.toml\n",
+            "!hint: some errors look like unresolved imports or a missing classpath, not bad syntax; if check needs the project's dependencies or -cp, edit check in .sema.toml\n",
         );
     }
 
@@ -924,7 +924,7 @@ fn verify_parse(path: &Path, display: &Path, content: &str) -> Result<()> {
     Ok(())
 }
 
-/// The configured format command for `path`, if the nearest `.codec.toml`
+/// The configured format command for `path`, if the nearest `.sema.toml`
 /// names one for that language.
 fn configured_formatter(path: &Path, lang: Lang) -> Result<Option<(String, PathBuf)>> {
     let Some(located) = config::Config::find(path)? else {
@@ -1352,7 +1352,7 @@ fn create_temp(
 fn write_atomic(path: &Path, content: &str) -> std::io::Result<()> {
     let directory = path.parent().unwrap_or_else(|| Path::new("."));
     let permissions = fs::metadata(path)?.permissions();
-    let (tmp, mut file) = create_temp(directory, ".codec", "tmp")?;
+    let (tmp, mut file) = create_temp(directory, ".sema", "tmp")?;
 
     let result = (|| {
         file.write_all(content.as_bytes())?;

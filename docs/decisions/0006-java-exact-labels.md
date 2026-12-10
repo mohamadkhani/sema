@@ -1,6 +1,6 @@
 # 0006 — Java member references stay guess-only
 
-Date: 2026-11-18. As of `codec@0667c4d`.
+Date: 2026-11-18. As of `sema@0667c4d`.
 Source: a review of Java reference labels.
 
 ## Context

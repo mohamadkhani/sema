@@ -40,7 +40,7 @@ const STYLES: Styles = Styles::styled()
 /// Output is line-oriented and stable: the second field is a symbol path,
 /// not a line number, so it survives edits.
 #[derive(Parser)]
-#[command(name = "codec", version, about, long_about = None, styles = STYLES)]
+#[command(name = "sema", version, about, long_about = None, styles = STYLES)]
 struct Cli {
     /// Human-readable output (adds indentation hints and full symbol paths).
     #[arg(long, global = true)]
@@ -166,17 +166,17 @@ enum Cmd {
     Check {
         /// Files or directories to check.
         paths: Vec<PathBuf>,
-        /// Report tree-sitter syntax errors without reading .codec.toml.
+        /// Report tree-sitter syntax errors without reading .sema.toml.
         #[arg(long)]
         parse_only: bool,
     },
 
-    /// Write a starter .codec.toml for the languages under PATH.
+    /// Write a starter .sema.toml for the languages under PATH.
     Init {
         /// Directory or file to inspect.
         #[arg(default_value = ".")]
         path: PathBuf,
-        /// Overwrite an existing .codec.toml.
+        /// Overwrite an existing .sema.toml.
         #[arg(long)]
         force: bool,
     },

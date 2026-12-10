@@ -1,6 +1,6 @@
 # 0007 — Language registry and capability profiles
 
-Date: 2026-11-18. As of `codec@e4ed0b0`.
+Date: 2026-11-18. As of `sema@e4ed0b0`.
 Source: the six-language registry request.
 
 ## Context
@@ -54,7 +54,7 @@ Unknown extensions stay unsupported. No extension is guessed.
 
 `inspect` is `outline`/`tree`/`show`; `calls` is `callers`/`callees`. An
 unsupported request exits 2 with a message naming the capability and the
-languages that have it. `codec langs` prints the matrix.
+languages that have it. `sema langs` prints the matrix.
 
 The four new languages are read-only in this slice:
 
@@ -75,7 +75,7 @@ versa. Cross-language references are not scanned.
 
 ### JSX in `.js`
 
-`.jsx` is not a mapped extension and codec does no JSX-specific handling in a
+`.jsx` is not a mapped extension and sema does no JSX-specific handling in a
 `.js` file. The bundled JavaScript grammar parses simple JSX without errors, so
 the earlier expectation that every JSX-in-`.js` file would carry `!errors` is
 not what happens. The supported component path is `.tsx`. This page records the
@@ -90,8 +90,8 @@ pattern parsing, never the matched text.
 
 ### Configuration and init
 
-`.codec.toml` accepts `[java]`, `[rust]`, `[typescript]`, `[tsx]`,
-`[javascript]`, and `[go]`. `codec init` writes a starter section for every
+`.sema.toml` accepts `[java]`, `[rust]`, `[typescript]`, `[tsx]`,
+`[javascript]`, and `[go]`. `sema init` writes a starter section for every
 detected language. The starters are project conventions, not universal truths;
 the generated header says to replace them.
 

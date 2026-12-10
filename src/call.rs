@@ -18,7 +18,7 @@ use crate::tree::Entry;
 
 const SYNTAX_ONLY: &str = "!syntax-only: call edges are approximate; overloads, trait or interface dispatch, function pointers, inheritance, and macros can break them";
 
-/// `codec callers <target> [--depth N] [--root PATH] [--receiver NAME]`.
+/// `sema callers <target> [--depth N] [--root PATH] [--receiver NAME]`.
 pub fn run_callers(target: &str, depth: usize, root: &Path, receiver: Option<&str>) -> Result<()> {
     check_depth(depth)?;
     if receiver.is_some_and(|name| name.trim().is_empty()) {
@@ -135,7 +135,7 @@ fn group_receivers(rows: &[Row]) -> String {
         .join(", ")
 }
 
-/// `codec callees <target> [--depth N] [--root PATH]`.
+/// `sema callees <target> [--depth N] [--root PATH]`.
 pub fn run_callees(target: &str, depth: usize, root: &Path) -> Result<()> {
     check_depth(depth)?;
     let start = refs::resolve(target, None)?;
@@ -286,7 +286,7 @@ fn require_calls(lang: Lang, command: &str) -> Result<()> {
     let mut failure = lang.unsupported(Capability::Calls, command);
     failure
         .msg
-        .push_str("\nuse `codec refs <target>` for syntax-only reference sites in this language");
+        .push_str("\nuse `sema refs <target>` for syntax-only reference sites in this language");
     Err(failure)
 }
 

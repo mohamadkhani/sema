@@ -1,12 +1,12 @@
 # 0004 — Diagnostic attribution and rollback safety
 
-Date: 2026-11-17. As of `codec@2d7d439`.
+Date: 2026-11-17. As of `sema@2d7d439`.
 Extends [0003](0003-verification-loop.md) with the edge cases found in review.
 
 ## Context
 
 The first M3 implementation assumed a checker's relative paths resolve against
-`.codec.toml`'s directory and that the caller's directory is a valid fallback.
+`.sema.toml`'s directory and that the caller's directory is a valid fallback.
 Both assumptions are false in real projects: cargo in a workspace reports paths
 relative to the workspace root, and a file outside any project must not borrow
 the caller's configuration. Review also found that a large formatted file could
@@ -69,7 +69,7 @@ never implies the checker saw only this transaction.
 
 ## Measurements
 
-On 2026-11-17, as of `codec@2d7d439`: 123 integration tests. A configured
+On 2026-11-17, as of `sema@2d7d439`: 123 integration tests. A configured
 `format = "cat"` completes on a 1 MB file (the prior code deadlocked). A cargo
 workspace member's `E0308` is attributed instead of filtered.
 

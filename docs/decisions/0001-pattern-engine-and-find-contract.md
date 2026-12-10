@@ -1,6 +1,6 @@
 # 0001 — Pattern engine and the `find` contract
 
-Date: 2026-11-17. As of `codec@9c10ef9`.
+Date: 2026-11-17. As of `sema@9c10ef9`.
 Source: milestone M1 in [PLAN.md](../PLAN.md).
 
 ## Context
@@ -14,9 +14,9 @@ needs.
 ## Decision
 
 Use `ast-grep-core` 0.51.3 with `ast-grep-language` for the Java and Rust
-grammars. The pattern language is ast-grep's; `codec` does not define its own.
+grammars. The pattern language is ast-grep's; `sema` does not define its own.
 
-As of `codec@9c10ef9`, `find` behaves as follows:
+As of `sema@9c10ef9`, `find` behaves as follows:
 
 - A match header is `<file>::<symbol>:<line> @<start>-<end>`. `<symbol>` is the
   innermost declaration whose anchor contains the match's first byte, or `-`
@@ -52,7 +52,7 @@ As of `codec@9c10ef9`, `find` behaves as follows:
 
 ## Measurements
 
-On 2026-11-17, as of `codec@9c10ef9`, on clap_builder 4.6.7 `src/`
+On 2026-11-17, as of `sema@9c10ef9`, on clap_builder 4.6.7 `src/`
 (57 files, 944,351 bytes, ~236k tokens at chars/4):
 
 | Query | Matches | Output |

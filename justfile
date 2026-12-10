@@ -1,16 +1,16 @@
-# Task runner for codec.
+# Task runner for sema.
 
 # List available recipes.
 default:
     @just --list
 
-# Install the working tree as `codec` in ~/.cargo/bin (overwrites a previous install).
+# Install the working tree as `sema` in ~/.cargo/bin (overwrites a previous install).
 dev-install:
     cargo install --path . --locked --force
     ./scripts/install-skill.sh
-    @printf '\ninstalled: %s\n' "$(command -v codec)"
+    @printf '\ninstalled: %s\n' "$(command -v sema)"
 
-# Install the codec agent skill for OpenCode, Kilo Code, and Claude Code.
+# Install the sema agent skill for OpenCode, Kilo Code, and Claude Code.
 install-skill:
     ./scripts/install-skill.sh
 

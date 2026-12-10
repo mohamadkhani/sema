@@ -1,6 +1,6 @@
 # 0005 — Reference labels and the syntax-only call graph
 
-Date: 2026-11-17. As of `codec@10bcfa7` (feature `172c040`).
+Date: 2026-11-17. As of `sema@10bcfa7` (feature `172c040`).
 Source: milestone M4 in [PLAN.md](../PLAN.md).
 
 Later decision: [0009](0009-typescript-module-labels.md) supersedes the

@@ -1,47 +1,47 @@
 ---
-name: codec
-description: Structural code navigation and safe symbol-addressed edits with the `codec` CLI for Java, Rust, TypeScript, Tsx, JavaScript, and Go. Use when asked to outline a file, show a project skeleton, find a declaration or pattern, find references, list callers or callees, change or rename a declaration safely, apply a hash-pinned edit, verify an edit, or read less of a large codebase. Triggers on "codec", "outline", "who calls", "callers", "callees", "references", "symbol path", "apply transaction", "structural edit".
+name: sema
+description: Structural code navigation and safe symbol-addressed edits with the `sema` CLI for Java, Rust, TypeScript, Tsx, JavaScript, and Go. Use when asked to outline a file, show a project skeleton, find a declaration or pattern, find references, list callers or callees, change or rename a declaration safely, apply a hash-pinned edit, verify an edit, or read less of a large codebase. Triggers on "sema", "outline", "who calls", "callers", "callees", "references", "symbol path", "apply transaction", "structural edit".
 ---
 
-# codec
+# sema
 
-`codec` turns source files into declarations with stable symbol paths and byte
+`sema` turns source files into declarations with stable symbol paths and byte
 ranges. Prefer it over reading whole files or grepping for structure. It does
 not resolve types across files, so read the label and the limits below before
 trusting an answer.
 
-Run `command -v codec` first. If it is missing, fall back to `rg` and file
-reads, and say that codec was unavailable.
+Run `command -v sema` first. If it is missing, fall back to `rg` and file
+reads, and say that sema was unavailable.
 
 ## When to use which tool
 
 | Need | Use |
 |---|---|
-| What is in this file or folder? | `codec outline`, `codec tree` |
-| Where is `Foo.bar`? What does it contain? | `codec show` |
-| Which code has this shape? | `codec find` |
-| Who uses this name? | `codec refs` |
-| Who calls this function? | `codec callers` / `codec callees` (Java, Rust only) |
-| Change one declaration without touching the rest | `codec apply` |
-| Does the change still compile? | `codec apply --verify`, `codec check` |
+| What is in this file or folder? | `sema outline`, `sema tree` |
+| Where is `Foo.bar`? What does it contain? | `sema show` |
+| Which code has this shape? | `sema find` |
+| Who uses this name? | `sema refs` |
+| Who calls this function? | `sema callers` / `sema callees` (Java, Rust only) |
+| Change one declaration without touching the rest | `sema apply` |
+| Does the change still compile? | `sema apply --verify`, `sema check` |
 | Free-text search, comments, config, templates | `rg` |
 | Indexed graph queries on a large project | `codebase-memory`, when indexed |
 
-If both codec and an indexed graph server exist, use codec for edits and for
+If both sema and an indexed graph server exist, use sema for edits and for
 repositories without an index, and the graph for broad call-graph questions.
-Never claim codec resolves names when the output says `guess`.
+Never claim sema resolves names when the output says `guess`.
 
 ## Read path
 
 ```sh
-codec langs                                  # capabilities per language
-codec outline src/Foo.java                   # declaration skeleton
-codec outline src/Foo.java --depth 2 --kind method,field
-codec tree src --depth 1                     # files and containers
-codec show 'src/Foo.java::Foo.total'         # header, body, byte range, hash
-codec show 'src/Foo.java::Foo.total' --sig   # signature only
-codec show 'src/Foo.java::Foo.total:22'      # line hint for overloads
-codec find 'self.$M($$$A)' --in src --limit 20
+sema langs                                  # capabilities per language
+sema outline src/Foo.java                   # declaration skeleton
+sema outline src/Foo.java --depth 2 --kind method,field
+sema tree src --depth 1                     # files and containers
+sema show 'src/Foo.java::Foo.total'         # header, body, byte range, hash
+sema show 'src/Foo.java::Foo.total' --sig   # signature only
+sema show 'src/Foo.java::Foo.total:22'      # line hint for overloads
+sema find 'self.$M($$$A)' --in src --limit 20
 ```
 
 - `show` prints `path::symbol:lines @bytes #hash` on the first line. The hash
@@ -62,12 +62,12 @@ the working tree or index. The default is the working tree. A tracked symlink
 is not parsed as source; pass its target path instead.
 
 ```sh
-codec show --rev origin/main 'src/main.rs::main'
-codec find --rev HEAD~1 'fn main() { $$$B }' --in src
+sema show --rev origin/main 'src/main.rs::main'
+sema find --rev HEAD~1 'fn main() { $$$B }' --in src
 ```
 
-For older codec versions without `--rev`, use a temporary worktree at that
-revision (`git worktree add --detach /tmp/opencode/pr-<n> <rev>`), run codec
+For older sema versions without `--rev`, use a temporary worktree at that
+revision (`git worktree add --detach /tmp/opencode/pr-<n> <rev>`), run sema
 there, then remove it. For a single historical answer, `git grep <rev>` or
 `git show <rev>:<path>` is fine.
 
@@ -100,9 +100,9 @@ ops:
 ```
 
 ```sh
-codec apply /tmp/edit.yaml --dry-run
-codec apply /tmp/edit.yaml
-codec apply /tmp/edit.yaml --verify
+sema apply /tmp/edit.yaml --dry-run
+sema apply /tmp/edit.yaml
+sema apply /tmp/edit.yaml --verify
 ```
 
 Supported ops: `replace`, `insert_before`, `insert_after`, `append_child`,
@@ -118,27 +118,27 @@ Rules that prevent failures:
   literals keep their own lines.
 - Every file is re-parsed after editing; an invalid result exits 4 and writes
   nothing.
-- `--verify` runs the `check` command from `.codec.toml` and rolls back on an
+- `--verify` runs the `check` command from `.sema.toml` and rolls back on an
   error (exit 7). Without a configured check it exits 2.
 - Formatting runs by default (`rustfmt`, `clang-format`, or `prettier`). Use
   `--no-fmt` when the tool is missing or the project formats separately.
-- `codec init` writes a starter `.codec.toml` with detected `check` and
+- `sema init` writes a starter `.sema.toml` with detected `check` and
   `format` commands.
 
 ### Multi-file changes
 
 `apply` edits one declaration per op, but one transaction can contain ops for
-several files. It is not a rename tool: codec does not rewrite call sites.
-For a rename, use `codec refs` to list sites, then apply each edit deliberately
+several files. It is not a rename tool: sema does not rewrite call sites.
+For a rename, use `sema refs` to list sites, then apply each edit deliberately
 or fall back to a language-aware IDE refactor. Do not promise a cross-file
-rename that codec cannot perform.
+rename that sema cannot perform.
 
 ## References and call graph
 
 ```sh
-codec refs 'src/Foo.java::Foo.total' --root src
-codec callers 'src/Foo.java::Foo.total' --depth 2
-codec callees 'src/Foo.java::Foo.total'
+sema refs 'src/Foo.java::Foo.total' --root src
+sema callers 'src/Foo.java::Foo.total' --depth 2
+sema callees 'src/Foo.java::Foo.total'
 ```
 
 Every reference row ends in `exact` or `guess`.
@@ -182,20 +182,20 @@ files silently; use `rg` for templates.
 
 ### Read a large file cheaply
 
-1. `codec outline FILE --depth 1` to see containers.
-2. `codec show 'FILE::Container.member'` for the one declaration.
+1. `sema outline FILE --depth 1` to see containers.
+2. `sema show 'FILE::Container.member'` for the one declaration.
 3. Only read the raw file when the task is outside structural code.
 
 ### Change one method and prove it still parses
 
-1. `codec show 'FILE::Type.method'` (copy the hash).
+1. `sema show 'FILE::Type.method'` (copy the hash).
 2. Write the transaction with `replace` and the new body.
-3. `codec apply edit.yaml --dry-run` and inspect the diff.
-4. `codec apply edit.yaml --verify` when `.codec.toml` has a check command.
+3. `sema apply edit.yaml --dry-run` and inspect the diff.
+4. `sema apply edit.yaml --verify` when `.sema.toml` has a check command.
 
 ### Find every use before changing a signature
 
-1. `codec refs 'FILE::Type.method' --root REPO`.
+1. `sema refs 'FILE::Type.method' --root REPO`.
 2. Treat `guess` rows as candidates, not facts; open them before editing.
 3. Edit the declaration and each confirmed site with separate `apply` ops.
 
@@ -206,6 +206,6 @@ lists files with true declaration counts even though it prints no declarations.
 
 ## Reporting
 
-When codec answered the question, say which command produced the answer. When
+When sema answered the question, say which command produced the answer. When
 the answer is `guess`, say so. If a capability is missing, name it and use a
 fallback instead of inventing output.

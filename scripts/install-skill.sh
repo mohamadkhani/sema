@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install the codec agent skill for OpenCode, Kilo Code, and Claude Code.
+# Install the sema agent skill for OpenCode, Kilo Code, and Claude Code.
 # Safe to run repeatedly; an existing skill directory or link is backed up.
 set -euo pipefail
 
@@ -7,12 +7,12 @@ usage() {
   cat <<'USAGE'
 Usage: scripts/install-skill.sh [--dry-run] [--opencode] [--kilo] [--claude]
 
-Links skills/codec from this repository into each agent's global skills
+Links skills/sema from this repository into each agent's global skills
 directory. Default: all three agents.
 
-  OpenCode   ${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/codec
-  Kilo Code  $HOME/.kilocode/skills/codec
-  Claude     ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/codec
+  OpenCode   ${XDG_CONFIG_HOME:-$HOME/.config}/opencode/skills/sema
+  Kilo Code  $HOME/.kilocode/skills/sema
+  Claude     ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/skills/sema
 USAGE
 }
 
@@ -32,7 +32,7 @@ for argument in "$@"; do
 done
 
 repository_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
-skill_dir="$repository_dir/skills/codec"
+skill_dir="$repository_dir/skills/sema"
 xdg_config_dir="${XDG_CONFIG_HOME:-$HOME/.config}"
 claude_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 
@@ -65,11 +65,11 @@ link_skill() {
 }
 
 if "$install_opencode"; then
-  link_skill "$xdg_config_dir/opencode/skills/codec"
+  link_skill "$xdg_config_dir/opencode/skills/sema"
 fi
 if "$install_kilo"; then
-  link_skill "$HOME/.kilocode/skills/codec"
+  link_skill "$HOME/.kilocode/skills/sema"
 fi
 if "$install_claude"; then
-  link_skill "$claude_dir/skills/codec"
+  link_skill "$claude_dir/skills/sema"
 fi
