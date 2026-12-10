@@ -643,7 +643,7 @@ fn find_java_pattern_reports_member_symbol() {
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "fixtures/Foo.java::Foo.total:23 @449-461\n  total(items)\n"
+        "fixtures/Foo.java::Foo.total:23 @448-460\n  total(items)\n"
     );
 }
 
@@ -678,14 +678,14 @@ fn find_attributes_multi_declarator_field_to_the_right_name() {
     assert_eq!(name.code, 0, "{}", name.stderr);
     assert_eq!(
         name.stdout,
-        "fixtures/Foo.java::Foo.name:8 @147-151\n  name\n"
+        "fixtures/Foo.java::Foo.name:8 @146-150\n  name\n"
     );
 
     let label = sema(&["find", "label", "--in", "fixtures/Foo.java"]);
     assert_eq!(label.code, 0, "{}", label.stderr);
     assert_eq!(
         label.stdout,
-        "fixtures/Foo.java::Foo.label:8 @153-158\n  label\n"
+        "fixtures/Foo.java::Foo.label:8 @152-157\n  label\n"
     );
 }
 
@@ -782,7 +782,7 @@ fn find_lang_filter_excludes_other_languages() {
     assert_eq!(run.code, 0, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "fixtures/Foo.java::Foo.total:17 @331-339\n  sum += x\n"
+        "fixtures/Foo.java::Foo.total:17 @330-338\n  sum += x\n"
     );
 }
 
