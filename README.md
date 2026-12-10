@@ -1,5 +1,7 @@
 # codec
 
+[![ci](https://github.com/mohamadkhani/codec/actions/workflows/ci.yml/badge.svg)](https://github.com/mohamadkhani/codec/actions/workflows/ci.yml)
+
 Structural code navigation and editing for agents.
 
 An agent that reads a whole file to find one method pays for every line. `codec`
@@ -12,6 +14,15 @@ read structure; `apply` writes it back through byte ranges inside a transaction;
 `check` turns compiler output into rows; `refs`, `callers` and `callees` label
 every answer `exact` or `guess`. The bet is that addressing code by symbol is
 cheaper and safer than grep-and-rewrite.
+
+## Install
+
+`codec` is not published on crates.io yet. Install the binary from source with
+Rust 1.85 or newer:
+
+```sh
+cargo install --git https://github.com/mohamadkhani/codec --locked
+```
 
 ## Build
 
@@ -77,8 +88,8 @@ mode also works in a bare repository.
 
 ```sh
 codec show --rev HEAD~1 'src/main.rs::main'
-codec outline --rev origin/main src/main.rs
-codec find --rev HEAD~1 'main' --in src
+codec outline --rev origin/main src
+codec find --rev HEAD~1 'fn main() { $$$B }' --in src
 codec tree --rev HEAD~1 src --depth 1
 codec refs --rev HEAD~1 'src/main.rs::main' --root src
 ```
@@ -744,3 +755,21 @@ The after build used cached crates (`--offline`); the compile work is the same.
 | Languages (done) | registry + TypeScript, Tsx, JavaScript, Go |
 | M5 | agent loop: budgets, structural compaction, replayable traces |
 | M6 | benchmark against `str_replace` and `apply_patch` |
+
+## Contributing
+
+Issues and pull requests are welcome. Run `just lint` and `just test` before
+opening a pull request; CI runs the same commands.
+
+## License
+
+Licensed under either of
+
+- [Apache License, Version 2.0](LICENSE-APACHE)
+- [MIT license](LICENSE-MIT)
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution intentionally submitted
+for inclusion in this project by you, as defined in the Apache-2.0 license,
+shall be dual licensed as above, without any additional terms or conditions.

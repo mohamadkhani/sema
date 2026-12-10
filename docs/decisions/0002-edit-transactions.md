@@ -1,7 +1,7 @@
 # 0002 — Edit transactions and the `apply` contract
 
-Date: 2026-11-17. As of `codec@36fb436`.
-Source: issue #2, milestone M2 in [PLAN.md](../PLAN.md).
+Date: 2026-11-17. As of `codec@0383010`.
+Source: milestone M2 in [PLAN.md](../PLAN.md).
 
 ## Context
 
@@ -95,7 +95,7 @@ model tokens on whitespace.
 
 ## Measurements
 
-On 2026-11-17, as of `codec@36fb436`:
+On 2026-11-17, as of `codec@0383010`:
 
 | Case | Full file | `show` + transaction | Ratio |
 |---|---|---|---|

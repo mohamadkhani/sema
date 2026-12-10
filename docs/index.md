@@ -1,6 +1,6 @@
-# codec wiki
+# codec documentation
 
-Durable memory for sessions working on `codec`. Start with the plan, then read
+Design notes and decision records for `codec`. Start with the plan, then read
 only the pages a task needs.
 
 ## Conventions
@@ -38,12 +38,6 @@ claim goes stale silently and misleads the next session.
 | [0007 — language registry and capability profiles](decisions/0007-language-registry.md) | SupportLang registry, six languages, capability gates, build cost |
 | [0008 — HTML templates are navigation-only](decisions/0008-html-templates.md) | Read-only template contract; Angular `@if`/`@for` blocks are flattened by the HTML grammar, so the slice waits on an option |
 | [0009 — TypeScript module labels](decisions/0009-typescript-module-labels.md) | Static-import resolution, per-importer tsconfig, `paths` precedence, shadowing; supersedes 0005 for TypeScript/Tsx |
-
-### Operations
-
-| Page | Summary |
-|---|---|
-| [Remote and CI operations](notes/remote-and-ci.md) | SSH timeout workaround; the host runner cannot reach github.com |
 
 ## Adding pages
 

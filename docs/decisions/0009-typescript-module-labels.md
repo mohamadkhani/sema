@@ -1,16 +1,16 @@
 # 0009 — TypeScript module labels supersede the cross-file guess rule
 
-Date: 2026-11-22. On top of `codec@f80cf37`.
-Source: issue #23 and its review.
+Date: 2026-11-22. On top of `codec@7c4a1ea`.
+Source: the TypeScript module label request and its review.
 
 ## Context
 
 [0005](0005-reference-labels.md) says a reference is `exact` only under the
 same-file rule and that every cross-file site is `guess`. That is still true
-for Java and Rust. It is no longer true for TypeScript and Tsx: issue #23
-showed that the import statements the parser already reads contain enough
-information to prove a cross-file reference, as long as the module-to-file
-mapping is resolved instead of guessed.
+for Java and Rust. It is no longer true for TypeScript and Tsx: the TypeScript
+request showed that the import statements the parser already reads contain
+enough information to prove a cross-file reference, as long as the
+module-to-file mapping is resolved instead of guessed.
 
 This page records the resolution step and the limits. It supersedes the
 cross-file sentence in 0005 for TypeScript and Tsx only.

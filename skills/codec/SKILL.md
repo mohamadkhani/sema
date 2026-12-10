@@ -63,7 +63,7 @@ is not parsed as source; pass its target path instead.
 
 ```sh
 codec show --rev origin/main 'src/main.rs::main'
-codec find --rev HEAD~1 'main' --in src
+codec find --rev HEAD~1 'fn main() { $$$B }' --in src
 ```
 
 For older codec versions without `--rev`, use a temporary worktree at that

@@ -1,15 +1,15 @@
 # 0007 — Language registry and capability profiles
 
-Date: 2026-11-18. As of `codec@b064876`.
-Source: issue #16.
+Date: 2026-11-18. As of `codec@e4ed0b0`.
+Source: the six-language registry request.
 
 ## Context
 
 Adding a language used to mean editing a hand-written enum in several places.
-Issue #16 asked for one data row per language, a single grammar source, and four
-new languages through that mechanism. It also asked for capability reporting:
-a command a language does not implement must fail loudly, never print an empty
-success.
+The request asked for one data row per language, a single grammar source, and
+four new languages through that mechanism. It also asked for capability
+reporting: a command a language does not implement must fail loudly, never print
+an empty success.
 
 ## Decision
 

@@ -1,16 +1,16 @@
 # 0008 — HTML templates are navigation-only, and Angular block structure is undecided
 
-Date: 2026-11-21. As of `codec@f80cf37`.
-Source: issue #26.
+Date: 2026-11-21. As of `codec@7c4a1ea`.
+Source: the HTML template request.
 
 ## Context
 
 An Angular screen is split between a TypeScript component and a `.html`
 template. `codec` parses the first and skips the second, so one UI change needs
-a symbol query on one side and `rg` on the other. Issue #26 asked for a decision
-before code because a template is not a general-purpose language: bindings have
-their own scoping rules, and the useful addresses are elements, bindings, and
-structural blocks, not functions.
+a symbol query on one side and `rg` on the other. The request asked for a
+decision before code because a template is not a general-purpose language:
+bindings have their own scoping rules, and the useful addresses are elements,
+bindings, and structural blocks, not functions.
 
 The first slice was proposed as read-only navigation: outline elements with
 their bindings and line ranges so an agent can find which template uses a

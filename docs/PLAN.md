@@ -1,8 +1,10 @@
 # codec — project plan
 
-Status as of 2026-11-18, after M4 (`36aa992`, `2982ca7`), the pattern-dialect follow-up (`abdd618`), `init` (`0bd09c6`), the Java label decision (`404f52f`), and the language registry (`b064876`).
-Repository: `the working copy` (Rust). `origin` is the upstream
-repository; `main` is the only long-lived branch.
+Status as of 2026-11-22, after M4 (`172c040`, `10bcfa7`), the pattern-dialect
+follow-up (`837aee5`), `init` (`e7b6dde`), the Java label decision (`0667c4d`),
+the language registry (`e4ed0b0`), and read-only revision support (`08e91ca`).
+This is a Rust project. `main` is the only long-lived branch; feature work goes
+on a branch and through a pull request.
 
 ## 1. What this is
 
@@ -256,7 +258,7 @@ Acceptance, all met:
   restore already-written files on failure (exit 6).
 - `rustfmt`, `clang-format`, and `prettier` run after a successful apply,
   reading the project's config; `--no-fmt` opts out. A missing formatter exits
-  2. TypeScript and Tsx apply (issue #22).
+  2. TypeScript and Tsx apply too.
 - Replacing `Command.arg` in clap_builder's `command.rs` (180,725 bytes) costs
   213 bytes of `show` output plus 282 bytes of transaction, 365x smaller than
   the file. On the 566-byte `Foo.java` the same edit costs 412 bytes against

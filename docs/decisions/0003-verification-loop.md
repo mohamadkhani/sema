@@ -1,7 +1,7 @@
 # 0003 — Verification loop and `.codec.toml`
 
-Date: 2026-11-17. As of `codec@67d7f59` (check landed in `774d91a`).
-Source: issue #3, milestone M3 in [PLAN.md](../PLAN.md).
+Date: 2026-11-17. As of `codec@bd274bc` (check landed in `646a0bc`).
+Source: milestone M3 in [PLAN.md](../PLAN.md).
 
 ## Context
 
@@ -79,7 +79,7 @@ src/main.rs:1-1 error E0308 mismatched types
 
 ## Measurements
 
-On 2026-11-17, as of `codec@67d7f59`:
+On 2026-11-17, as of `codec@bd274bc`:
 
 | Case | Raw | Codec |
 |---|---|---|

@@ -1,6 +1,6 @@
 # 0004 — Diagnostic attribution and rollback safety
 
-Date: 2026-11-17. As of `codec@fa66fda`.
+Date: 2026-11-17. As of `codec@2d7d439`.
 Extends [0003](0003-verification-loop.md) with the edge cases found in review.
 
 ## Context
@@ -69,7 +69,7 @@ never implies the checker saw only this transaction.
 
 ## Measurements
 
-On 2026-11-17, as of `codec@fa66fda`: 123 integration tests. A configured
+On 2026-11-17, as of `codec@2d7d439`: 123 integration tests. A configured
 `format = "cat"` completes on a 1 MB file (the prior code deadlocked). A cargo
 workspace member's `E0308` is attributed instead of filtered.
 
