@@ -2,6 +2,13 @@
 name = "codec"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.85"
+description = "Structural code navigation and editing for coding agents"
+readme = "README.md"
+repository = "https://github.com/mohamadkhani/codec"
+license = "MIT OR Apache-2.0"
+keywords = ["ast", "code-navigation", "refactoring", "cli", "agents"]
+categories = ["command-line-utilities", "development-tools"]
 
 [dependencies]
 anyhow = "1.0.104"
