@@ -5,7 +5,7 @@
 **Give a coding agent the view of code that an IDE gives a human.**
 
 Text is a projection of code. An agent that reads a whole file to find one
-method pays for every line, then edits by replacing bytes it only partly
+method pays for every line, then edits by replacing text it only partly
 understands. A human stopped working that way when editors gained
 go-to-definition, find references, completion, and refactoring. Agents mostly
 have not.
@@ -21,43 +21,29 @@ output into rows; `refs`, `callers`, and `callees` label every answer `exact`
 or `guess`. The bet is that a code-native interface is cheaper and safer than
 grep-and-rewrite.
 
-## What sema is not
+## Live, not a snapshot
 
-- **Not a chat assistant.** It does not generate code or hold a conversation.
-  It is the tool layer an agent calls.
-- **Not a language server.** There is no daemon and no project-wide index. Each
-  call parses the working tree, or the revision passed with `--rev`, and answers
-  from those bytes.
-- **Not a replacement for a codebase memory.** A memory tells an agent what a
-  system is; sema tells it what a declaration is and changes it.
+Every call reads the code as it exists now: the working tree, or the revision
+you name with `--rev`. For the operations sema implements, that is the better
+default:
 
-## sema and a codebase memory
+- **Current by construction.** A memory or index is a snapshot. It can be kept
+  in sync, but every sync is another moving part that can lag. A stale snippet
+  is the wrong input for an edit.
+- **No setup.** There is no index to build, no server to run, and no cache to
+  invalidate. One binary, one call.
+- **Fast at the working-set size.** Parsing one file or a small set with
+  tree-sitter takes milliseconds. The measurements below show the cost on this
+  repository and on a 57-file tree.
+- **Safe to write.** `apply` pins the declaration with a content hash, so the
+  edit resolves against the same source the agent saw. An index cannot make that
+  guarantee; the write path has to go live anyway.
 
-A codebase memory such as
-[codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp) builds a
-persistent knowledge graph of a repository: symbols, calls, imports,
-architecture, documentation, and infrastructure. It answers questions about the
-shape of a system across sessions and connects code to the services and files
-around it.
-
-sema is an action layer, not a memory. It keeps no index and no state between
-calls. It resolves the current source and returns the bytes that are there: this
-declaration, this range, this hash, this transaction.
-
-| | codebase memory | sema |
-|---|---|---|
-| What it keeps | a persistent graph and index | nothing; source is the index |
-| Freshness | a snapshot that must be re-indexed | the working tree or a named revision |
-| Setup | server, index build, client integration | one binary |
-| Best at | architecture, cross-service links, history, impact | exact declaration content, symbol-addressed edits, verification |
-| Write path | read-only knowledge | hash-pinned transactions, formatter, rollback |
-| Resolution | graph and optional LSP where supported | syntax-only, labelled `exact` or `guess` |
-| Scope | an indexed repository, with optional shared artifacts | one invocation over one tree or revision |
-
-They compose. Use the memory to find the area and understand how it fits; use
-sema to read the exact declaration and change it safely. The memory can say that
-`Foo.total` is called from three services; sema can show the method and apply a
-verified edit to it in the same session.
+A memory such as
+[codebase-memory-mcp](https://github.com/DeusData/codebase-memory-mcp) is not a
+faster sema. It is a different layer for questions that span architecture,
+services, history, and impact. Within the operations above, live data is
+simpler and more trustworthy than a snapshot.
 
 ## Status
 
