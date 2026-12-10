@@ -2,7 +2,7 @@
 name = "codec"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.90"
 description = "Structural code navigation and editing for coding agents"
 readme = "README.md"
 repository = "https://github.com/mohamadkhani/codec"

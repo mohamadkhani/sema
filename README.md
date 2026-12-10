@@ -18,7 +18,7 @@ cheaper and safer than grep-and-rewrite.
 ## Install
 
 `codec` is not published on crates.io yet. Install the binary from source with
-Rust 1.85 or newer:
+Rust 1.90 or newer:
 
 ```sh
 cargo install --git https://github.com/mohamadkhani/codec --locked
