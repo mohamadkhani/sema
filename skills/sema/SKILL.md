@@ -143,9 +143,13 @@ sema callees 'src/Foo.java::Foo.total'
 
 Every reference row ends in `exact` or `guess`.
 
-- `exact` currently requires a same-file, unqualified, unshadowed occurrence of
-  a type or top-level free Rust function.
-- Methods, fields, constructors, cross-file uses, and all TypeScript and Go
+- `exact` for Java and Rust requires a same-file, unqualified, unshadowed
+  occurrence of a type or a top-level free Rust function.
+- For TypeScript and Tsx, `exact` requires one static import that resolves to
+  the target file and an exported name under the importing file's tsconfig.
+  Same-file uses, barrel and wildcard re-exports, dynamic imports, and
+  unresolved aliases stay `guess`.
+- Methods, fields, constructors, cross-file Java and Rust uses, and Go
   references are `guess`. Read the `!labels (<lang>)` footer.
 - `callers` and `callees` exist for Java and Rust only and are syntax-only.
   Overloads, trait dispatch, inheritance, function pointers, and macros can

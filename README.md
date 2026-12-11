@@ -50,7 +50,8 @@ simpler and more trustworthy than a snapshot.
 Reading works for Java, Rust, TypeScript, Tsx, JavaScript, and Go. Editing works
 for Java, Rust, TypeScript, and Tsx; call graphs work for Java and Rust; and
 JavaScript and Go are read-only. References are syntax-only and carry `exact`
-or `guess` labels; cross-file type resolution is not implemented. Completion,
+or `guess` labels. TypeScript and Tsx also resolve static imports through each
+importer's tsconfig; no cross-file type resolution is implemented. Completion,
 semantic rename, and the agent loop are not implemented yet. The roadmap is in
 [docs/PLAN.md](docs/PLAN.md).
 
